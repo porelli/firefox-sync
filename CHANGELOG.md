@@ -6,6 +6,18 @@ What changed for those who run firefox-sync. A release gets the entries of Unrel
 
 ### Breaking
 
+### Added
+
+### Changed
+
+### Fixed
+
+### Security
+
+## v2026.11.30 — 2026-11-30
+
+### Breaking
+
 - Self-hosted accounts with an SMTP user and password on port 587: they now need the server to offer STARTTLS, see Security below. A relay without TLS gets no email until you set `ADMIN_SMTP_INSECURE_AUTH=1` or `FXA_SMTP_REQUIRE_TLS=false`.
 
 ### Added
