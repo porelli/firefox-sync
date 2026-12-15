@@ -14,6 +14,10 @@ What changed for those who run firefox-sync. A release gets the entries of Unrel
 
 ### Security
 
+## v2026.12.15 — 2026-12-15
+
+Upstream only: syncstorage-rs 0.25.2, accounts v1.350.0.
+
 ## v2026.11.30 — 2026-11-30
 
 ### Breaking
