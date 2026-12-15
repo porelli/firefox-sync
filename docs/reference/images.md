@@ -24,7 +24,7 @@ The images here are built as close to Mozilla's as possible. They add arm64, Mar
 - Architectures: amd64 and arm64.
 - `<release>` is syncstorage-rs' release tag. `<build date>` is the build's time, `YYYYMMDDTHHMMSS`: a weekly rebuild of the same release gets a new one.
 - Source: [mozilla-services/syncstorage-rs](https://github.com/mozilla-services/syncstorage-rs). Code changes: only the [upstream patches](#upstream-patches), in the two Sync server images. The init images change no upstream code.
-- The build fills in upstream's `version.json` (served at `/__version__`) and drops the cache mounts of the Dockerfile's cargo steps, so that the compiled dependencies are kept in the build cache ([syncstorage-rs-build.py](/.github/scripts/syncstorage-rs-build.py)). What is compiled stays the same. The image is smaller: the Sync server is built without its DWARF debug information (upstream keeps line numbers for Sentry reports, which this project does not use), and pip installs the Python packages from a read-only mount of the builder's wheels, so the wheel files are in no layer.
+- The build fills in upstream's `version.json` (served at `/__version__`) and drops the cache mounts of the Dockerfile's cargo steps, so that the compiled dependencies are kept in the build cache ([syncstorage-rs-build.py](/.github/scripts/syncstorage-rs-build.py)). What is compiled stays the same. The image is smaller: the Sync server is built without its DWARF debug information (upstream keeps line numbers for Sentry reports, which this project does not use), and pip installs the Python packages from a read-only mount of the builder's wheels, so the wheel files are in no layer. About 135 MB to download and 400-450 MB unpacked.
 - Built by [syncstorage-rs.yml](/.github/workflows/syncstorage-rs.yml) ([runs](https://github.com/porelli/firefox-sync/actions/workflows/syncstorage-rs.yml)).
 - Settings: `IMAGE_REPOSITORY`, `SYNC_IMAGE`, `SYNC_IMAGE_TAG`, `SYNC_INIT_IMAGE` and `SYNC_INIT_IMAGE_TAG`, see [Settings](settings.md#images).
 
@@ -32,7 +32,7 @@ The images here are built as close to Mozilla's as possible. They add arm64, Mar
 
 | Image | Tags | What it is |
 |---|---|---|
-| `fxa-mono` | `fxa-mono-latest`, `fxa-mono-<release>` (for example `fxa-mono-v1.350.0`) | Mozilla's accounts service, built from [its Dockerfile](https://github.com/mozilla/fxa/blob/main/_dev/docker/mono/Dockerfile), about 5 GB unpacked |
+| `fxa-mono` | `fxa-mono-latest`, `fxa-mono-<release>` (for example `fxa-mono-v1.350.0`) | Mozilla's accounts service, built from [its Dockerfile](https://github.com/mozilla/fxa/blob/main/_dev/docker/mono/Dockerfile), about 460 MB to download and 2 GB unpacked |
 | `fxa-channelserver` | `fxa-channelserver-latest`, `fxa-channelserver-<release>` | the optional pairing server for QR codes, built the same way from [Mozilla's channelserver](https://github.com/mozilla-services/channelserver) |
 
 - Architectures: amd64 and arm64, both tested before publishing. Mozilla publishes [`mozilla/fxa-mono`](https://hub.docker.com/r/mozilla/fxa-mono) for amd64 only.

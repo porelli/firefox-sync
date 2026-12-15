@@ -6,7 +6,7 @@ Mozilla does not support self-hosting its accounts service, and changes it every
 
 ## Requirements
 
-- The accounts image, about 5 GB unpacked. By default it is this project's build of Mozilla's newest tested release, for amd64 and arm64. Which images you can use: [Images](reference/images.md#accounts).
+- The accounts image, about 460 MB to download and 2 GB unpacked. By default it is this project's build of Mozilla's newest tested release, for amd64 and arm64. Which images you can use: [Images](reference/images.md#accounts).
 - 3-4 GB of RAM for the whole stack.
 - An SMTP server. New accounts and new sign-ins are confirmed with a code sent by email, so without it nobody can sign up. The admin UI can send its alerts through the same server, see [Alerts](admin/alerts.md).
 - A database: the stack's `fxa-db` container, or your own server. See [MySQL or MariaDB](#mysql-or-mariadb).

@@ -277,7 +277,7 @@ Behind another system's sign-in, which also decides who may use the server: `adm
    ```
 
    Each URL needs a host of its own, none of the Sync server's or the admin UI's: the chart refuses the others. Each `.env` setting and its value are in [Settings](../reference/settings.md#accounts). Who can sign up: [Who can sign up](../accounts.md#who-can-sign-up). The Ingresses, and your own proxy instead: [Kubernetes](../reverse-proxy.md#kubernetes).
-1. Install, or upgrade an install, with them. The first start pulls the accounts image (about 5 GB) and creates their databases, hence the longer timeout:
+1. Install, or upgrade an install, with them. The first start pulls the accounts image (about 460 MB, 2 GB unpacked) and creates their databases, hence the longer timeout:
 
    ```bash
    helm upgrade --install ffs oci://ghcr.io/porelli/firefox-sync/charts/firefox-sync --version <chart version> \
