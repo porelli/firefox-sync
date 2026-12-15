@@ -24,7 +24,7 @@ The images here are built as close to Mozilla's as possible. They add arm64, Mar
 - Architectures: amd64 and arm64.
 - `<release>` is syncstorage-rs' release tag. `<build date>` is the build's time, `YYYYMMDDTHHMMSS`: a weekly rebuild of the same release gets a new one.
 - Source: [mozilla-services/syncstorage-rs](https://github.com/mozilla-services/syncstorage-rs). Code changes: only the [upstream patches](#upstream-patches), in the two Sync server images. The init images change no upstream code.
-- The build fills in upstream's `version.json` (served at `/__version__`) and drops the cache mounts of the Dockerfile's cargo steps, so that the compiled dependencies are kept in the build cache ([syncstorage-rs-build.py](/.github/scripts/syncstorage-rs-build.py)). What is compiled and what the image contains stay the same.
+- The build fills in upstream's `version.json` (served at `/__version__`) and drops the cache mounts of the Dockerfile's cargo steps, so that the compiled dependencies are kept in the build cache ([syncstorage-rs-build.py](/.github/scripts/syncstorage-rs-build.py)). What is compiled stays the same. The image is smaller: the Sync server is built without its DWARF debug information (upstream keeps line numbers for Sentry reports, which this project does not use), and pip installs the Python packages from a read-only mount of the builder's wheels, so the wheel files are in no layer.
 - Built by [syncstorage-rs.yml](/.github/workflows/syncstorage-rs.yml) ([runs](https://github.com/porelli/firefox-sync/actions/workflows/syncstorage-rs.yml)).
 - Settings: `IMAGE_REPOSITORY`, `SYNC_IMAGE`, `SYNC_IMAGE_TAG`, `SYNC_INIT_IMAGE` and `SYNC_INIT_IMAGE_TAG`, see [Settings](settings.md#images).
 
@@ -38,7 +38,7 @@ The images here are built as close to Mozilla's as possible. They add arm64, Mar
 - Architectures: amd64 and arm64, both tested before publishing. Mozilla publishes [`mozilla/fxa-mono`](https://hub.docker.com/r/mozilla/fxa-mono) for amd64 only.
 - `fxa-mono-latest` is the newest release that passed the tests on both architectures, including a real Firefox signing up and syncing, and an install of the previous release upgraded to it.
 - Source: [mozilla/fxa](https://github.com/mozilla/fxa). Code changes: only the [upstream patches](#upstream-patches).
-- Built by [fxa.yml](/.github/workflows/fxa.yml).
+- Built by [fxa.yml](/.github/workflows/fxa.yml). Before the image is assembled, [fxa-prune.sh](/.github/scripts/fxa-prune.sh) removes what this stack does not run: the payments UI's and the payments API's build outputs, the development and staging builds of the settings pages, their bundle reports and the duplicate copy of them, Next.js's native Linux compiler (`@next/swc-linux-*`), the Nx cache and the build's Python environment. The settings pages served (`settings/prod`) and the accounts, content and profile servers are kept as built. A change of the script rebuilds the release (label `org.firefox-sync.fxa-prune`).
 - Settings: `FXA_IMAGE`, `FXA_VERSION` (`fxa-mono-latest` by default) and `FXA_ARCH`. The pairing server follows `FXA_IMAGE` with the tag `FXA_PAIRING_VERSION` (`fxa-channelserver-latest`), or `FXA_PAIRING_REPOSITORY`, or a full `FXA_PAIRING_IMAGE` ([Settings](settings.md#accounts)).
 
 Mozilla's own image works too, on amd64:

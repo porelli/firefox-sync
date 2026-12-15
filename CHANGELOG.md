@@ -10,6 +10,8 @@ What changed for those who run firefox-sync. A release gets the entries of Unrel
 
 ### Changed
 
+- Smaller images, by @ajctrl. The accounts image no longer ships what the stack does not run: the payments builds, the development and staging builds of the settings pages and their duplicate copy, Next.js's native compiler, and build caches. The Sync server images strip the server's debug information and no longer keep the Python wheel files in a layer. See [Images](docs/reference/images.md).
+
 ### Fixed
 
 ### Security

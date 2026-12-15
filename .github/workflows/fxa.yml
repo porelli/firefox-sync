@@ -7,10 +7,11 @@ name: fxa-mono
 # MariaDB, without holding back the publishing, see test-mariadb).
 # The pull requests of upstream-patches.yml are applied to the sources first (the label
 # org.firefox-sync.upstream-patches lists them); a change of what is applied rebuilds the
-# release under the same tags (a new digest). Upstream's code runs in jobs without write
-# access; the images are pushed under tags of their run (<tag>-run<id>), tested by digest, and
-# the multi-arch tags published from those digests on the default branch only (other branches
-# build and test). One run at a time per branch.
+# release under the same tags (a new digest), as does a change of .github/scripts/fxa-prune.sh,
+# which removes from the image what the stack does not run (label org.firefox-sync.fxa-prune).
+# Upstream's code runs in jobs without write access; the images are pushed under tags of their
+# run (<tag>-run<id>), tested by digest, and the multi-arch tags published from those digests
+# on the default branch only (other branches build and test). One run at a time per branch.
 # See docs/accounts.md.
 
 on:
@@ -35,6 +36,7 @@ on:
       - upstream-patches.yml
       - upstream-patches/**
       - .github/scripts/upstream-patches.py
+      - .github/scripts/fxa-prune.sh
 
 concurrency:
   # per branch: a branch run never cancels or waits for main's. A newer push to a branch cancels
@@ -58,6 +60,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       build: ${{ steps.existing.outputs.build }}
       patches: ${{ steps.patches.outputs.label }}
+      prune: ${{ steps.existing.outputs.prune }}
       patches_obsolete: ${{ steps.patches.outputs.obsolete_json }}
       patches_present: ${{ steps.existing.outputs.present }}
       pairing_version: ${{ steps.pairing.outputs.version }}
@@ -104,7 +107,9 @@ jobs:
         env:
           REBUILD: ${{ inputs.rebuild }}
           PATCHES: ${{ steps.patches.outputs.label }}
+          PRUNE: ${{ hashFiles('.github/scripts/fxa-prune.sh') }}
         run: |
+          echo "prune=${PRUNE}" >> "${GITHUB_OUTPUT}"
           image="${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}:fxa-mono-${{ steps.version.outputs.version }}"
           if [ "${REBUILD}" != true ] && config=$(docker buildx imagetools inspect "${image}" --format '{{json .Image}}' 2> /dev/null); then
             # the image of an index is per platform; built before upstream-patches.yml: unlabelled.
@@ -113,7 +118,9 @@ jobs:
             labels=$(jq -c 'if has("config") then . else .["linux/amd64"] end | .config.Labels // {}' <<< "${config}")
             planned=$(jq -r '.["org.firefox-sync.upstream-patches-plan"] // "unlabelled"' <<< "${labels}")
             applied=$(jq -r '.["org.firefox-sync.upstream-patches"] // "unlabelled"' <<< "${labels}")
-            if [ "${planned}" = "${PATCHES}" ]; then
+            # and the hash of the prune script it was built with
+            pruned=$(jq -r '.["org.firefox-sync.fxa-prune"] // "unlabelled"' <<< "${labels}")
+            if [ "${planned}" = "${PATCHES}" ] && [ "${pruned}" = "${PRUNE}" ]; then
               echo "${image} exists (upstream patches: ${applied}, planned: ${planned}), nothing to build"
               echo "build=false" >> "${GITHUB_OUTPUT}"
               # planned but not applied: already in the sources, for the job upstream-patches.
@@ -126,7 +133,7 @@ jobs:
               echo "present=${present}" >> "${GITHUB_OUTPUT}"
               exit 0
             fi
-            echo "${image} was built for the upstream patches '${planned}', upstream-patches.yml '${PATCHES}': rebuilding it"
+            echo "${image} was built for the upstream patches '${planned}' and fxa-prune.sh ${pruned}, now '${PATCHES}' and ${PRUNE}: rebuilding it"
           fi
           echo "build=true" >> "${GITHUB_OUTPUT}"
 
@@ -282,6 +289,7 @@ jobs:
             upstream-patches.yml
             upstream-patches/
             .github/scripts/upstream-patches.py
+            .github/scripts/fxa-prune.sh
           sparse-checkout-cone-mode: false
 
       - name: Apply the upstream patches
@@ -290,6 +298,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 ffs/.github/scripts/upstream-patches.py apply fxa-mono "${{ needs.prepare.outputs.version }}" .
+          # the prune at the end of upstream's build, before its Dockerfile copies /fxa into the
+          # runtime image
+          test -f _dev/docker/mono/build.sh
+          { echo; cat ffs/.github/scripts/fxa-prune.sh; } >> _dev/docker/mono/build.sh
           # not in the image
           rm -rf ffs
           git status --short
@@ -325,6 +337,7 @@ jobs:
             org.opencontainers.image.licenses=MPL-2.0
             org.firefox-sync.upstream-patches=${{ steps.patches.outputs.label }}
             org.firefox-sync.upstream-patches-plan=${{ needs.prepare.outputs.patches }}
+            org.firefox-sync.fxa-prune=${{ needs.prepare.outputs.prune }}
 
       - name: Upload the image
         uses: actions/upload-artifact@v7
