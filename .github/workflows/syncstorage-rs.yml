@@ -524,12 +524,13 @@ jobs:
           docker rm "${id}" > /dev/null
           file "${RUNNER_TEMP}/syncserver"
           headers=$(readelf -S -W "${RUNNER_TEMP}/syncserver")
-          sections=$(grep -c '\.debug_' <<< "${headers}" || true)
-          echo "${sections} .debug_ sections"
+          # (.debug_gdb_scripts, rustc's pretty printers for gdb, is no debug info: strip keeps it)
+          sections=$(grep -o '\.debug_[a-z_]*' <<< "${headers}" | sort -u | tr '\n' ' ' || true)
+          echo "debug sections: ${sections:-none}"
           if [ -n "${DEBUG_SUFFIX}" ]; then
-            grep -q '\.debug_info' <<< "${headers}" || { echo "::error::no debug info in the debug build ${image}"; exit 1; }
-            grep -q '\.debug_line' <<< "${headers}" || { echo "::error::no line tables in the debug build ${image}"; exit 1; }
-          elif [ "${sections}" != 0 ]; then
+            [[ " ${sections}" == *" .debug_info "* && " ${sections}" == *" .debug_line "* ]] \
+              || { echo "::error::${image}: no debug info or line tables in the debug build"; exit 1; }
+          elif [[ " ${sections}" == *" .debug_info "* || " ${sections}" == *" .debug_line "* ]]; then
             echo "::error::${image}: the Sync server is not stripped of its debug info"
             exit 1
           fi
