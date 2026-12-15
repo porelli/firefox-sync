@@ -12,7 +12,7 @@ on:
         type: string
         default: ""
       debug:
-        description: "Sync server images to debug a crash (full debug info, RUST_BACKTRACE=1), tested and published as syncstorage-rs-<backend>-<release>-debug and -debug-latest only (on main)"
+        description: "Also build the debug images of the Sync server (full debug info, RUST_BACKTRACE=1) on a branch; main always builds them"
         type: boolean
         default: false
   schedule:
@@ -86,9 +86,6 @@ env:
   # upstream patches, the build arguments and the scripts that prepare the sources (in
   # the key, see "Look for an identical image") do not change
   APP_BUILD_REVISION: 2
-  # "-debug" in a run with the input debug (SYNC_DEBUG_BUILD=1 of syncstorage-rs-build.py): in
-  # the app images' keys and in every tag the run writes, never the tags of the other runs
-  DEBUG_SUFFIX: ${{ inputs.debug && '-debug' || '' }}
 
 jobs:
 
@@ -241,7 +238,9 @@ jobs:
         database_backend: [mysql, postgres]
         image_type: [app, init]
         docker_architecture: [amd64, arm64]
-        include:
+        # "-debug" in the job build-debug
+        debug: [""]
+        include: &runners
           - docker_architecture: amd64
             github_runner_image: ubuntu-latest
           - docker_architecture: arm64
@@ -251,7 +250,8 @@ jobs:
     # the heavy jobs: self-hosted runners labelled ffs-ec2 with FFS_RUNNERS=ec2, GitHub's otherwise
     runs-on: ${{ vars.FFS_RUNNERS == 'ec2' && fromJSON(matrix.docker_architecture == 'arm64' && '["self-hosted","ffs-ec2","linux","ARM64"]' || '["self-hosted","ffs-ec2","linux","X64"]') || matrix.github_runner_image }}
 
-    steps:
+    # (the job build-debug runs the same steps)
+    steps: &build-steps
       - name: Prepare variables
         id: prepare-variables
         run: |
@@ -360,7 +360,7 @@ jobs:
           SERVICE_REPOSITORY_NAME: ${{ env.SERVICE_REPOSITORY_NAME }}
           BUILD_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           BUILD_ARGS: ${{ steps.prepare-variables.outputs.build_args }}
-          SYNC_DEBUG_BUILD: ${{ inputs.debug && '1' || '' }}
+          SYNC_DEBUG_BUILD: ${{ matrix.debug && '1' || '' }}
         run: |
           python3 -I ffs/.github/scripts/syncstorage-rs-build.py .
           # what of this repository goes into the image, for its key: the scripts that change the
@@ -373,8 +373,9 @@ jobs:
           git status --short
 
       # for the job upstream-patches: a patch found already in the sources is obsolete too
+      # (the normal build's: the debug build's has the same sources)
       - name: Export the obsolete upstream patches
-        if: matrix.image_type == 'app'
+        if: matrix.image_type == 'app' && !matrix.debug
         env:
           OBSOLETE: ${{ steps.patches.outputs.obsolete_json }}
         run: |
@@ -382,7 +383,7 @@ jobs:
           printf '%s\n' "${OBSOLETE:-[]}" > "${RUNNER_TEMP}/upstream-patches/obsolete.json"
 
       - name: Upload the obsolete upstream patches
-        if: matrix.image_type == 'app'
+        if: matrix.image_type == 'app' && !matrix.debug
         uses: actions/upload-artifact@v7
         with:
           name: upstream-patches-${{ matrix.database_backend }}-${{ steps.prepare-platform-pair.outputs.platform_pair }}
@@ -419,8 +420,9 @@ jobs:
           # repository goes into it (the scripts that prepare the sources, the build arguments:
           # step "Prepare the sources for the build"; the rest of this workflow:
           # APP_BUILD_REVISION); for the init image the content of its directory in this repository
-          # (a debug build: its own key, never a reuse of the others or theirs of it)
-          debug="${DEBUG_SUFFIX}"
+          # a debug image (job build-debug): "-debug" in its key, tags and build cache, never
+          # those of the others
+          debug="${{ matrix.debug }}"
           if [ "${{ matrix.image_type }}" = app ]; then
             key="${{ needs.prepare-env.outputs.service_tag }}-r${{ env.APP_BUILD_REVISION }}-p${{ steps.patches.outputs.key }}-s${{ steps.sources.outputs.src }}${debug}"
           else
@@ -434,7 +436,7 @@ jobs:
           # it tags it with its own tags), and builds only what it changed
           prefix="${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}:${{ env.SERVICE_NAME }}-${{ steps.image_name.outputs.docker_image_name_suffix }}"
           pair="${{ steps.prepare-platform-pair.outputs.platform_pair }}"
-          cache="${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}:buildcache-${{ env.SERVICE_NAME }}-${{ steps.image_name.outputs.docker_image_name_suffix }}-${{ needs.prepare-env.outputs.service_tag }}"
+          cache="${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}:buildcache-${{ env.SERVICE_NAME }}-${{ steps.image_name.outputs.docker_image_name_suffix }}-${{ needs.prepare-env.outputs.service_tag }}${debug}"
           main_key_tag="${prefix}-key-${key}-${pair}"
           if [ "${GITHUB_REF}" = "refs/heads/${{ env.REPOSITORY_MAIN_BRANCH }}" ]; then
             scope=""
@@ -445,24 +447,18 @@ jobs:
           fi
           key_tag="${prefix}-key-${key}${scope}-${pair}"
           tags="${prefix}-${{ needs.prepare-env.outputs.service_tag }}${debug}-${{ needs.prepare-env.outputs.build_date }}-${pair}"
-          # the build cache: main's, and for an app image on a branch or of a debug run one of
-          # its own after it (its compiled dependencies when they are not main's: a patch that
-          # changes them, the debug info)
+          # the build cache: main's, and for an app image on a branch one of its own after it
+          # (its compiled dependencies when they are not main's: a patch that changes them)
           cache_from="type=registry,ref=${cache}-${pair}"
-          if [ -z "${scope}" ] && [ -z "${debug}" ]; then
-            tags="${tags},${prefix}-${{ needs.prepare-env.outputs.service_tag }}-${pair},${prefix}-${pair}-latest"
+          if [ -z "${scope}" ]; then
+            tags="${tags},${prefix}-${{ needs.prepare-env.outputs.service_tag }}${debug}-${pair},${prefix}${debug}-${pair}-latest"
             echo "cache_to=type=registry,ref=${cache}-${pair},mode=max" >> "${GITHUB_OUTPUT}"
           elif [ "${{ matrix.image_type }}" = app ]; then
-            cache_from="${cache_from}"$'\n'"type=registry,ref=${cache}${scope}${debug}-${pair}"
-            echo "cache_to=type=registry,ref=${cache}${scope}${debug}-${pair},mode=max" >> "${GITHUB_OUTPUT}"
+            cache_from="${cache_from}"$'\n'"type=registry,ref=${cache}${scope}-${pair}"
+            echo "cache_to=type=registry,ref=${cache}${scope}-${pair},mode=max" >> "${GITHUB_OUTPUT}"
           fi
           printf 'cache_from<<EOF\n%s\nEOF\n' "${cache_from}" >> "${GITHUB_OUTPUT}"
-          # a debug run's init image is the others' (its key): only the run's tag, no key tag
-          if [ -n "${debug}" ] && [ "${{ matrix.image_type }}" != app ]; then
-            echo "tags=${tags}" >> "${GITHUB_OUTPUT}"
-          else
-            echo "tags=${tags},${key_tag}" >> "${GITHUB_OUTPUT}"
-          fi
+          echo "tags=${tags},${key_tag}" >> "${GITHUB_OUTPUT}"
 
           # scheduled builds and manual rebuilds start from scratch to pick up
           # base image (security) updates
@@ -527,7 +523,7 @@ jobs:
           # (.debug_gdb_scripts, rustc's pretty printers for gdb, is no debug info: strip keeps it)
           sections=$(grep -o '\.debug_[a-z_]*' <<< "${headers}" | sort -u | tr '\n' ' ' || true)
           echo "debug sections: ${sections:-none}"
-          if [ -n "${DEBUG_SUFFIX}" ]; then
+          if [ -n "${{ matrix.debug }}" ]; then
             [[ " ${sections}" == *" .debug_info "* && " ${sections}" == *" .debug_line "* ]] \
               || { echo "::error::${image}: no debug info or line tables in the debug build"; exit 1; }
           elif [[ " ${sections}" == *" .debug_info "* || " ${sections}" == *" .debug_line "* ]]; then
@@ -550,10 +546,78 @@ jobs:
       - name: Upload digest
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.database_backend }}-${{ matrix.image_type }}-${{ steps.prepare-platform-pair.outputs.platform_pair }}
+          # (debug-<backend>-app-...: not in the pattern of the job build-and-push-manifests)
+          name: ${{ matrix.debug && 'debug-' || '' }}${{ matrix.database_backend }}-${{ matrix.image_type }}-${{ steps.prepare-platform-pair.outputs.platform_pair }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
+
+  ## The debug images of the Sync server ##
+  # full debug info and RUST_BACKTRACE=1 (SYNC_DEBUG_BUILD=1 of syncstorage-rs-build.py), the
+  # same steps as build-and-push-containers with "-debug" in the key, tags and build cache: on
+  # main (every push, the weekly run), on a branch with the input debug. The other images'
+  # tests and publishing do not wait for them; their own smoke test (test-debug) does
+  build-debug:
+    needs:
+      - prepare-env
+      - cleanup-registry
+    if: github.ref == 'refs/heads/main' || inputs.debug
+
+    permissions:
+      contents: read
+      packages: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        database_backend: [mysql, postgres]
+        image_type: [app]
+        docker_architecture: [amd64, arm64]
+        debug: ["-debug"]
+        include: *runners
+
+    runs-on: ${{ vars.FFS_RUNNERS == 'ec2' && fromJSON(matrix.docker_architecture == 'arm64' && '["self-hosted","ffs-ec2","linux","ARM64"]' || '["self-hosted","ffs-ec2","linux","X64"]') || matrix.github_runner_image }}
+
+    steps: *build-steps
+
+  ## Smoke test of the debug images: the stack, its migrations, /__heartbeat__, one sync ##
+  # (tests/e2e.sh with SMOKE=1, with this run's init image), before their publishing
+  test-debug:
+    needs:
+      - prepare-env
+      - build-and-push-containers
+      - build-debug
+
+    permissions:
+      contents: read
+      packages: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        database_backend: [mysql, postgres]
+
+    runs-on: ${{ vars.FFS_RUNNERS == 'ec2' && fromJSON('["self-hosted","ffs-ec2","linux","X64"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REPOSITORY_REGISTRY }}
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Smoke test of the debug image
+        env:
+          REPOSITORY: ${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}
+          TAG: ${{ needs.prepare-env.outputs.service_tag }}-debug-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
+          INIT_TAG: ${{ needs.prepare-env.outputs.service_tag }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
+          SMOKE: "1"
+        run: ./tests/e2e.sh ${{ matrix.database_backend }}
 
   ## Test the amd64 images before publishing the multi-arch tags ##
   test:
@@ -616,7 +680,7 @@ jobs:
       - name: End-to-end tests${{ matrix.external_db && ' (your own database server)' || '' }}${{ matrix.sync_db == 'mysql' && ' (MySQL containers)' || '' }}${{ matrix.database_backend == 'mysql' && matrix.mysql_image && format(' ({0})', matrix.mysql_image) || '' }}${{ matrix.pg_major_move && ' (a PostgreSQL major move)' || '' }}
         env:
           REPOSITORY: ${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}
-          TAG: ${{ needs.prepare-env.outputs.service_tag }}${{ env.DEBUG_SUFFIX }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
+          TAG: ${{ needs.prepare-env.outputs.service_tag }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
           EXTERNAL_DB: ${{ matrix.external_db }}
           # your own MySQL lts server: the stack applies its SQL itself (MySQL 8 and PostgreSQL:
           # checked only; admin.yml has PostgreSQL the other way round), docs/databases.md#let-the-stack-apply-them
@@ -708,7 +772,7 @@ jobs:
       - name: Podman tests
         env:
           REPOSITORY: ${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}
-          TAG: ${{ needs.prepare-env.outputs.service_tag }}${{ env.DEBUG_SUFFIX }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
+          TAG: ${{ needs.prepare-env.outputs.service_tag }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
           SYNC_DB: ${{ matrix.sync_db }}
           FXA_DB: ${{ matrix.fxa_db }}
           EXTERNAL_DB: ${{ matrix.external_db }}
@@ -772,7 +836,7 @@ jobs:
       - name: End-to-end tests with self-hosted Mozilla accounts (${{ matrix.proxy }})
         env:
           REPOSITORY: ${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}
-          TAG: ${{ needs.prepare-env.outputs.service_tag }}${{ env.DEBUG_SUFFIX }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
+          TAG: ${{ needs.prepare-env.outputs.service_tag }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
           # Mozilla's own images: early warning about a new release before fxa.yml builds it
           # (without mozilla/fxa#21709: the accounts on mysql:8 with mysql_native_password, as
           # the installs from before)
@@ -815,8 +879,7 @@ jobs:
     strategy:
       matrix:
         database_backend: [mysql, postgres]
-        # a debug run publishes only the Sync server images (its init images are the others')
-        image_type: ${{ fromJSON(inputs.debug && '["app"]' || '["app","init"]') }}
+        image_type: [app, init]
     runs-on: ubuntu-latest
 
     steps:
@@ -858,8 +921,7 @@ jobs:
         id: docker_tags
         run: |
           prefix="${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}:${{ env.SERVICE_NAME }}-${{ steps.image_name.outputs.docker_image_name_suffix }}"
-          # a debug run: -<release>-debug-<date>, -<release>-debug, -debug-latest
-          echo "docker_tags={ \"tags\": [ \"${prefix}-${{ needs.prepare-env.outputs.service_tag }}${DEBUG_SUFFIX}-${{ needs.prepare-env.outputs.build_date }}\", \"${prefix}-${{ needs.prepare-env.outputs.service_tag }}${DEBUG_SUFFIX}\", \"${prefix}${DEBUG_SUFFIX}-latest\" ] }" >> ${GITHUB_OUTPUT}
+          echo "docker_tags={ \"tags\": [ \"${prefix}-${{ needs.prepare-env.outputs.service_tag }}-${{ needs.prepare-env.outputs.build_date }}\", \"${prefix}-${{ needs.prepare-env.outputs.service_tag }}\", \"${prefix}-latest\" ] }" >> ${GITHUB_OUTPUT}
 
       - name: Create manifest list and push
         working-directory: ${{ runner.temp }}/digests
@@ -869,7 +931,55 @@ jobs:
 
       - name: Inspect image
         run: |
-          docker buildx imagetools inspect ${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}:${{ env.SERVICE_NAME }}-${{ steps.image_name.outputs.docker_image_name_suffix }}${DEBUG_SUFFIX}-latest
+          docker buildx imagetools inspect ${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}:${{ env.SERVICE_NAME }}-${{ steps.image_name.outputs.docker_image_name_suffix }}-latest
+
+  ## The multi-arch tags of the debug images, on main ##
+  # -<release>-debug-<build date>, -<release>-debug and -debug-latest, after their smoke test
+  # (never the other images' tags; these do not wait for the debug images)
+  build-and-push-debug-manifests:
+    needs:
+      - prepare-env
+      - build-debug
+      - test-debug
+    if: github.ref == 'refs/heads/main'
+
+    permissions:
+      packages: write
+
+    strategy:
+      matrix:
+        database_backend: [mysql, postgres]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: debug-${{ matrix.database_backend }}-app-*
+          merge-multiple: true
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REPOSITORY_REGISTRY }}
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Create manifest list and push
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          PREFIX: ${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}:${{ env.SERVICE_NAME }}-${{ matrix.database_backend }}
+          RELEASE: ${{ needs.prepare-env.outputs.service_tag }}
+          BUILD_DATE: ${{ needs.prepare-env.outputs.build_date }}
+        run: |
+          sources=()
+          for d in *; do sources+=("${REPOSITORY_REGISTRY}/${REPOSITORY_FULL_NAME}@sha256:${d}"); done
+          docker buildx imagetools create -t "${PREFIX}-${RELEASE}-debug-${BUILD_DATE}" -t "${PREFIX}-${RELEASE}-debug" -t "${PREFIX}-debug-latest" "${sources[@]}"
+          docker buildx imagetools inspect "${PREFIX}-debug-latest"
 
   ## An entry of upstream-patches.yml in the release now (not applied any more) ##
   # red until it is removed and its when_released done; after publishing, not holding it back

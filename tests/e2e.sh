@@ -46,6 +46,9 @@
 #                   read at run time), then at the end the steps of docs/upgrading.md#postgresql: a
 #                   backup, SYNC_POSTGRES_IMAGE to the major of postgres:latest (refused on the old
 #                   data), the restore into an empty volume, the same Sync data served
+#   SMOKE           set to 1 for the smoke test only (syncstorage-rs.yml's debug images): a fresh
+#                   stack without the admin UI and the backups, its init container and migrations,
+#                   /__heartbeat__, and a first sign-in and sync (tests/test_client_flow.py)
 #   DEMO            set to 1 for the screenshot demo (docs/development/testing.md#the-screenshot-demo) instead of the tests: a fresh
 #                   stack of this tree seeded by tests/demo_seed.py (three accounts of Mozilla's,
 #                   the mock FxA, with Sync data and notes; a backup run), kept running (KEEP=1);
@@ -95,6 +98,7 @@ rnd() { tr -dc '[:alnum:]' < /dev/urandom | head -c 24; }
 # the backup service is for the database containers: your own server has its own backups
 PROFILES=admin,backup
 [ -n "${EXTERNAL_DB:-}" ] && PROFILES=admin
+[ -n "${SMOKE:-}" ] && PROFILES=
 MASTER_SECRET=$(rnd)
 # upstream's tokenserver tests expect the stage FxA email domain, the mock FxA
 # server and the metrics hash secret to be the master secret
@@ -482,7 +486,7 @@ teardown() {
 }
 trap teardown EXIT
 
-if [ -z "${ADMIN_GIVEN}" ]; then
+if [ -z "${ADMIN_GIVEN}" ] && [ -z "${SMOKE:-}" ]; then
   # (one build of the tag at a time: the other tests build it too)
   COMPOSE_BAKE=false one_at_a_time admin-build docker compose -p ffs-admin-build -f "${TESTS}/compose/admin-build.yml" build -q || { echo "FAIL: admin UI image built from admin/"; exit 1; }
 fi
@@ -513,6 +517,18 @@ if [ -n "${DEMO:-}" ]; then
   check "$?" 0 "demo seeded"
   [ -z "${EXTDB}" ] && { dc exec -T backup sh /ffs-backup/backup.sh now > "${WORK}/backup.log" 2>&1; check "$?" 0 "a backup of Sync"; }
   echo "the admin UI: http://127.0.0.1:$((PORT + 20)), its password ADMIN_PASSWORD in ${ENV_FILE} (tear down: docker compose -p ${PROJECT} down -v)"
+  exit "${FAILED}"
+fi
+if [ -n "${SMOKE:-}" ]; then
+  echo "== smoke: a fresh stack, the migrations, /__heartbeat__, a first sign-in and sync"
+  dc up -d > "${WORK}/up.log" 2>&1 || { tail -20 "${WORK}/up.log"; exit 1; }
+  check "$(wait_init)" 0 "init container exit code"
+  check "$(state syncstorage_migrate ExitCode)" 0 "migrate container exit code"
+  check "$(hb)" 200 "/__heartbeat__"
+  dc logs syncstorage 2>&1 | grep -m1 "Server running"
+  pytest_in_app "/tests/test_client_flow.py -k test_first_sign_in_and_sync"
+  check "$?" 0 "a first sign-in and sync (tests/test_client_flow.py::test_first_sign_in_and_sync)"
+  [ "${FAILED}" = 0 ] || dc logs syncstorage 2>&1 | tail -50
   exit "${FAILED}"
 fi
 echo "== fail closed: a failing init must keep syncstorage down"
