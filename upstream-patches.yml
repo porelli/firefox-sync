@@ -104,41 +104,27 @@
     prepare_environment.sh and the tests then take every image of that release or later as
     having it (tests/prepare_functions.sh shows how).
 
-- id: tokenserver-new-client-state-test
+- id: test-timings
   repo: mozilla-services/syncstorage-rs
-  pr: 2671
-  head_repo: porelli/syncstorage-rs
-  base: b0d78b8100d322ddd4e6530abf589016e219997f
-  sha: a56eb274288e076498fd93a705d4db382b0f4fab
+  pr: 2811
+  head_repo: mozilla-services/syncstorage-rs
+  base: 92227f53a2fb6dac86c36a8ff0dd3b9afe202cf5
+  sha: 357c5f389611528eb6a96ae303b4a6dbfaae5426
   component: syncstorage-rs
+  # merged into master (fae99bd) after 0.25.2: applied until a release has it. Mozilla's redo
+  # of our mozilla-services/syncstorage-rs#2671 and #2680, combined inside their repository so
+  # its CI (which needs its secrets, not given to forks) could run it
   why: >-
-    test: create the replaced user before the request in
-    test_user_updates_with_new_client_state. The test's old row got the current millisecond
-    as created_at and the tokenserver replaces only rows created strictly before the request:
-    when both fall in the same millisecond the test fails with assert 0 == 1. The image ships
-    tools/integration_tests and tests/e2e.sh runs them from it, so the fix goes in the image.
+    Adjust test timings. test_misc.py::test_user_updates_with_new_client_state created its old
+    row at the current millisecond, and the tokenserver replaces only rows created strictly
+    before the request: in the same millisecond it failed with assert 0 == 1.
+    test_storage.py::test_if_modified_since_on_info_views could write xxx_col2 in the
+    centisecond of ts1, and the info views then answered 304 (2 to 4 percent of the runs here).
+    The image ships tools/integration_tests and tests/e2e.sh runs them from it, so the fix
+    goes in the image.
   when_released: >-
-    In tests/e2e.sh drop the UPSTREAM_RACY entry of
-    tokenserver/test_misc.py::test_user_updates_with_new_client_state and its comment: every
-    image tested then has the fix.
-
-- id: storage-info-views-same-centisecond-test
-  repo: mozilla-services/syncstorage-rs
-  pr: 2680
-  head_repo: porelli/syncstorage-rs
-  base: 3606b83859c779945067f65e64170b6ea3c9696e
-  sha: 077a0f668ef77af3b675fb58a60772f1b6f457f2
-  component: syncstorage-rs
-  why: >-
-    test: wait a centisecond before the second write in test_if_modified_since_on_info_views.
-    The test's first write to xxx_col2 could get the centisecond of ts1 (the server only
-    advances a collection's own timestamp), and the info views then answered 304 to
-    X-If-Modified-Since ts1: 2 to 4 percent of the runs here. The image ships
-    tools/integration_tests and tests/e2e.sh runs them from it, so the fix goes in the image.
-  when_released: >-
-    In tests/e2e.sh drop the UPSTREAM_RACY entry of
-    test_storage.py::test_if_modified_since_on_info_views and its comment: every image tested
-    then has the fix.
+    In tests/e2e.sh drop UPSTREAM_RACY's two entries of mozilla-services/syncstorage-rs#2811
+    and their comments: every image tested then has the fix.
 
 - id: fxa-migrations-refused-signin
   repo: mozilla/fxa
