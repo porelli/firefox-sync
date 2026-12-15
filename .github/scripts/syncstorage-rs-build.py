@@ -18,7 +18,9 @@ This file is in the key of the images the workflow reuses: a change of it builds
   Dockerfile has no such mount any more, a ::warning:: and nothing dropped.
 - The release build strips the DWARF debug info (ENV CARGO_PROFILE_RELEASE_STRIP=debuginfo in
   the builder stage; upstream's profile keeps line tables for Sentry, which this project does
-  not use).
+  not use). With SYNC_DEBUG_BUILD=1, the image to debug a crash: full debug info instead
+  (CARGO_PROFILE_RELEASE_DEBUG=full, more than upstream's line tables, and nothing stripped),
+  and RUST_BACKTRACE=1 in the image's environment.
 - pip installs the builder's wheels from a read-only bind mount instead of a COPY to /tmp/wheels,
   so the wheel archives are in no layer of the image. When the Dockerfile installs them
   differently, a ::warning:: and upstream's COPY kept.
@@ -33,6 +35,8 @@ import sys
 # an option of RUN, whatever the order of its fields, and the line continuation after it
 CACHE_MOUNT = re.compile(r"--mount=(?=[^\s]*\btype=cache\b)[^\s]+[ \t]*(?:\\\n[ \t]*)?")
 RELEASE_STRIP = "ENV CARGO_PROFILE_RELEASE_STRIP=debuginfo"
+RELEASE_DEBUG = "ENV CARGO_PROFILE_RELEASE_DEBUG=full CARGO_PROFILE_RELEASE_STRIP=none"
+BACKTRACE = "ENV RUST_BACKTRACE=1"
 WHEEL_COPY = "COPY --from=builder /app/wheels /tmp/wheels"
 
 
@@ -41,14 +45,27 @@ def drop_cache_mounts(text):
     return CACHE_MOUNT.subn("", text)
 
 
-def strip_debuginfo(text):
-    """The Dockerfile with the release strip set first in the builder stage, None without one."""
-    builder = re.search(r"^FROM [^\n]+ AS builder$", text, re.MULTILINE | re.IGNORECASE)
-    if not builder:
+def after_from(text, line, stage=None):
+    """The Dockerfile with line first in the stage named stage (the last stage without one),
+    None without that stage."""
+    froms = list(re.finditer(r"^FROM [^\n]+$", text, re.MULTILINE | re.IGNORECASE))
+    if stage:
+        froms = [m for m in froms if re.search(rf"\sAS\s+{stage}$", m.group(0), re.IGNORECASE)]
+    if not froms:
         return None
-    if text[builder.end():].startswith("\n" + RELEASE_STRIP + "\n"):
+    end = froms[-1].end()
+    if text[end:].startswith("\n" + line + "\n"):
         return text
-    return text[:builder.end()] + "\n" + RELEASE_STRIP + text[builder.end():]
+    return text[:end] + "\n" + line + text[end:]
+
+
+def release_profile(text, debug):
+    """The Dockerfile with the release build stripped, or with SYNC_DEBUG_BUILD its full debug
+    info and RUST_BACKTRACE=1 in the image; None without a builder stage."""
+    text = after_from(text, RELEASE_DEBUG if debug else RELEASE_STRIP, "builder")
+    if text is not None and debug:
+        text = after_from(text, BACKTRACE)
+    return text
 
 
 def mount_wheels(text):
@@ -95,13 +112,15 @@ def main(argv):
         return 1
     else:
         print(f"Dockerfile: {count} cache mounts dropped")
-    stripped = strip_debuginfo(text)
-    if stripped is None:
+    debug = os.environ.get("SYNC_DEBUG_BUILD") == "1"
+    profiled = release_profile(text, debug)
+    if profiled is None:
         print("::warning title=syncstorage-rs-build.py::the Dockerfile has no stage 'AS builder' any more: "
-              "the release build keeps its debug info, check where it compiles now")
+              "the release build keeps upstream's debug info, check where it compiles now")
     else:
-        text = stripped
-        print(f"Dockerfile: {RELEASE_STRIP} in the builder stage")
+        text = profiled
+        print(f"Dockerfile: {RELEASE_DEBUG if debug else RELEASE_STRIP} in the builder stage"
+              + (f", {BACKTRACE} in the image (SYNC_DEBUG_BUILD=1)" if debug else ""))
     mounted = mount_wheels(text)
     if mounted == text:
         print(f"::warning title=syncstorage-rs-build.py::the Dockerfile no longer installs the wheels as one RUN after "

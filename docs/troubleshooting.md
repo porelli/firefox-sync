@@ -10,6 +10,7 @@ Symptoms and their fixes, by area. Each entry starts with what you see: an error
 - **`413 Request Entity Too Large` in `about:sync-log`.** The reverse proxy's limit of the request body is lower than the Sync server's: raise it, see [Request size](reverse-proxy.md#request-size). With the Helm chart, the Ingress annotation: see [Ingress](install/helm.md#ingress).
 - **Anything else in `SYNC_MAX_USERS`** (empty, not a number) stops the init container, and with it the Sync server. The forms it takes: [Limits](limits.md#sync_max_users).
 - **The account limit does not change after editing `.env`.** With `initial:N` the value is set only once; after that the admin UI manages it. See [Limits](limits.md#sync_max_users).
+- **The Sync server crashes or panics, and its log shows no file or line.** The published images are built without debug information. Run the same release from its debug image: `SYNC_IMAGE_TAG=debug-latest` in `.env` (Helm: `--set image.syncstorageTag=debug-latest`), then `docker compose up -d`, and reproduce the crash: the panic's trace in `docker compose logs syncstorage` now has the file and line of each frame (`RUST_BACKTRACE=1` is set). Put `SYNC_IMAGE_TAG` back to `latest` afterwards. When there is no debug image of the release yet, or to build one yourself: [Debug images](reference/images.md#sync-server).
 
 ## Databases
 

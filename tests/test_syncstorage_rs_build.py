@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests of .github/scripts/syncstorage-rs-build.py: the cache mounts it drops from
-upstream's Dockerfile, the release strip and the wheels' bind mount, on fixtures, no network.
+upstream's Dockerfile, the release profile (stripped, or full debug info with SYNC_DEBUG_BUILD=1)
+and the wheels' bind mount, on fixtures, no network.
 
 Usage: python3 tests/test_syncstorage_rs_build.py [-v]
 """
@@ -53,16 +54,26 @@ RUN cargo install --path ./syncserver --locked --root /app
                          ("RUN --mount=type=secret,id=t make\n", 1))
 
 
-class StripDebuginfo(unittest.TestCase):
-    def test_first_in_the_builder_stage_once(self):
-        text = "FROM chef AS planner\nRUN prepare\nFROM chef AS builder\nARG X\nFROM debian\n"
-        stripped = build.strip_debuginfo(text)
+class ReleaseProfile(unittest.TestCase):
+    text = "FROM chef AS planner\nRUN prepare\nFROM chef AS builder\nARG X\nFROM debian\nLABEL x=y\n"
+
+    def test_stripped_first_in_the_builder_stage_once(self):
+        stripped = build.release_profile(self.text, False)
         self.assertEqual(stripped, "FROM chef AS planner\nRUN prepare\nFROM chef AS builder\n"
-                                   "ENV CARGO_PROFILE_RELEASE_STRIP=debuginfo\nARG X\nFROM debian\n")
-        self.assertEqual(build.strip_debuginfo(stripped), stripped)
+                                   "ENV CARGO_PROFILE_RELEASE_STRIP=debuginfo\nARG X\nFROM debian\nLABEL x=y\n")
+        self.assertEqual(build.release_profile(stripped, False), stripped)
+
+    def test_debug_full_debug_info_and_backtraces(self):
+        debug = build.release_profile(self.text, True)
+        self.assertEqual(debug, "FROM chef AS planner\nRUN prepare\nFROM chef AS builder\n"
+                                "ENV CARGO_PROFILE_RELEASE_DEBUG=full CARGO_PROFILE_RELEASE_STRIP=none\nARG X\n"
+                                "FROM debian\nENV RUST_BACKTRACE=1\nLABEL x=y\n")
+        self.assertNotIn("STRIP=debuginfo", debug)
+        self.assertEqual(build.release_profile(debug, True), debug)
 
     def test_no_builder_stage(self):
-        self.assertIsNone(build.strip_debuginfo("FROM rust\nRUN cargo build\n"))
+        for debug in (False, True):
+            self.assertIsNone(build.release_profile("FROM rust\nRUN cargo build\n", debug))
 
 
 # as upstream's runtime stage installs the wheels (0.25.2), shortened
@@ -86,23 +97,34 @@ class WheelMount(unittest.TestCase):
             with self.subTest(dockerfile=dockerfile):
                 self.assertEqual(build.mount_wheels(dockerfile), dockerfile)
 
-    def test_main_without_cargo_cache_mounts(self):
+    def prepare(self, debug):
+        """The Dockerfile's builder and runtime stages after main()."""
         with tempfile.TemporaryDirectory() as checkout:
             path = os.path.join(checkout, "Dockerfile")
             with open(path, "w") as f:
                 f.write("FROM chef AS builder\nRUN cargo install\nFROM debian\n" + self.copy + self.install)
             env = {"SERVICE_TAG": "0.25.2", "SERVICE_REPOSITORY_NAME": "mozilla-services/syncstorage-rs",
-                   "BUILD_URL": "local"}
+                   "BUILD_URL": "local", "SYNC_DEBUG_BUILD": "1" if debug else ""}
             with patch.dict(os.environ, env), patch.object(build.subprocess, "run") as git:
                 git.return_value.stdout = "test-commit\n"
                 self.assertEqual(build.main([checkout]), 0)
             with open(path) as f:
-                builder, runtime = f.read().split("FROM debian\n")
-            self.assertIn("ENV CARGO_PROFILE_RELEASE_STRIP=debuginfo\n", builder)
-            self.assertNotIn("CARGO_PROFILE", runtime)
-            self.assertNotIn(self.copy, runtime)
-            self.assertIn("from=builder,source=/app/wheels,target=/tmp/wheels", runtime)
+                return f.read().split("FROM debian\n")
 
+    def test_main_without_cargo_cache_mounts(self):
+        builder, runtime = self.prepare(debug=False)
+        self.assertIn("ENV CARGO_PROFILE_RELEASE_STRIP=debuginfo\n", builder)
+        self.assertNotIn("CARGO_PROFILE", runtime)
+        self.assertNotIn("RUST_BACKTRACE", runtime)
+        self.assertNotIn(self.copy, runtime)
+        self.assertIn("from=builder,source=/app/wheels,target=/tmp/wheels", runtime)
+
+    def test_main_debug_build(self):
+        builder, runtime = self.prepare(debug=True)
+        self.assertIn("ENV CARGO_PROFILE_RELEASE_DEBUG=full CARGO_PROFILE_RELEASE_STRIP=none\n", builder)
+        self.assertNotIn("STRIP=debuginfo", builder)
+        self.assertTrue(runtime.startswith("ENV RUST_BACKTRACE=1\n"))
+        self.assertIn("from=builder,source=/app/wheels,target=/tmp/wheels", runtime)
 
 if __name__ == "__main__":
     unittest.main()

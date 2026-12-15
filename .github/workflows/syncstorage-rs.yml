@@ -11,6 +11,10 @@ on:
         description: "mozilla/fxa-mono tag for the self-hosted accounts tests, default: newest release"
         type: string
         default: ""
+      debug:
+        description: "Sync server images to debug a crash (full debug info, RUST_BACKTRACE=1), tested and published as syncstorage-rs-<backend>-<release>-debug and -debug-latest only (on main)"
+        type: boolean
+        default: false
   schedule:
     - cron: '15 6 * * 1' # Run every Monday at 06:15 UTC
     # - cron: '*/7 * * * *' # Test
@@ -82,6 +86,9 @@ env:
   # upstream patches, the build arguments and the scripts that prepare the sources (in
   # the key, see "Look for an identical image") do not change
   APP_BUILD_REVISION: 2
+  # "-debug" in a run with the input debug (SYNC_DEBUG_BUILD=1 of syncstorage-rs-build.py): in
+  # the app images' keys and in every tag the run writes, never the tags of the other runs
+  DEBUG_SUFFIX: ${{ inputs.debug && '-debug' || '' }}
 
 jobs:
 
@@ -353,6 +360,7 @@ jobs:
           SERVICE_REPOSITORY_NAME: ${{ env.SERVICE_REPOSITORY_NAME }}
           BUILD_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           BUILD_ARGS: ${{ steps.prepare-variables.outputs.build_args }}
+          SYNC_DEBUG_BUILD: ${{ inputs.debug && '1' || '' }}
         run: |
           python3 -I ffs/.github/scripts/syncstorage-rs-build.py .
           # what of this repository goes into the image, for its key: the scripts that change the
@@ -411,8 +419,10 @@ jobs:
           # repository goes into it (the scripts that prepare the sources, the build arguments:
           # step "Prepare the sources for the build"; the rest of this workflow:
           # APP_BUILD_REVISION); for the init image the content of its directory in this repository
+          # (a debug build: its own key, never a reuse of the others or theirs of it)
+          debug="${DEBUG_SUFFIX}"
           if [ "${{ matrix.image_type }}" = app ]; then
-            key="${{ needs.prepare-env.outputs.service_tag }}-r${{ env.APP_BUILD_REVISION }}-p${{ steps.patches.outputs.key }}-s${{ steps.sources.outputs.src }}"
+            key="${{ needs.prepare-env.outputs.service_tag }}-r${{ env.APP_BUILD_REVISION }}-p${{ steps.patches.outputs.key }}-s${{ steps.sources.outputs.src }}${debug}"
           else
             dir="${{ steps.prepare-variables.outputs.code_dockerfile_path }}"
             dir=${dir#./}
@@ -434,19 +444,25 @@ jobs:
             candidates=("${prefix}-key-${key}${scope}-${pair}" "${main_key_tag}")
           fi
           key_tag="${prefix}-key-${key}${scope}-${pair}"
-          tags="${prefix}-${{ needs.prepare-env.outputs.service_tag }}-${{ needs.prepare-env.outputs.build_date }}-${pair}"
-          # the build cache: main's, and for an app image on a branch one of its own after it
-          # (its compiled dependencies when they are not main's: a patch that changes them)
+          tags="${prefix}-${{ needs.prepare-env.outputs.service_tag }}${debug}-${{ needs.prepare-env.outputs.build_date }}-${pair}"
+          # the build cache: main's, and for an app image on a branch or of a debug run one of
+          # its own after it (its compiled dependencies when they are not main's: a patch that
+          # changes them, the debug info)
           cache_from="type=registry,ref=${cache}-${pair}"
-          if [ -z "${scope}" ]; then
+          if [ -z "${scope}" ] && [ -z "${debug}" ]; then
             tags="${tags},${prefix}-${{ needs.prepare-env.outputs.service_tag }}-${pair},${prefix}-${pair}-latest"
             echo "cache_to=type=registry,ref=${cache}-${pair},mode=max" >> "${GITHUB_OUTPUT}"
           elif [ "${{ matrix.image_type }}" = app ]; then
-            cache_from="${cache_from}"$'\n'"type=registry,ref=${cache}${scope}-${pair}"
-            echo "cache_to=type=registry,ref=${cache}${scope}-${pair},mode=max" >> "${GITHUB_OUTPUT}"
+            cache_from="${cache_from}"$'\n'"type=registry,ref=${cache}${scope}${debug}-${pair}"
+            echo "cache_to=type=registry,ref=${cache}${scope}${debug}-${pair},mode=max" >> "${GITHUB_OUTPUT}"
           fi
           printf 'cache_from<<EOF\n%s\nEOF\n' "${cache_from}" >> "${GITHUB_OUTPUT}"
-          echo "tags=${tags},${key_tag}" >> "${GITHUB_OUTPUT}"
+          # a debug run's init image is the others' (its key): only the run's tag, no key tag
+          if [ -n "${debug}" ] && [ "${{ matrix.image_type }}" != app ]; then
+            echo "tags=${tags}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "tags=${tags},${key_tag}" >> "${GITHUB_OUTPUT}"
+          fi
 
           # scheduled builds and manual rebuilds start from scratch to pick up
           # base image (security) updates
@@ -494,6 +510,30 @@ jobs:
           cache-from: ${{ steps.reuse.outputs.cache_from }}
           # main's on main; a branch's own for an app image (none for an init image)
           cache-to: ${{ steps.reuse.outputs.cache_to }}
+
+      # stripped, or with SYNC_DEBUG_BUILD its full debug info (syncstorage-rs-build.py)
+      - name: Debug info of the Sync server
+        if: matrix.image_type == 'app'
+        env:
+          TAGS: ${{ steps.reuse.outputs.tags }}
+        run: |
+          image="${TAGS%%,*}"
+          docker pull -q "${image}" > /dev/null
+          id=$(docker create "${image}")
+          docker cp "${id}:/app/bin/syncserver" "${RUNNER_TEMP}/syncserver"
+          docker rm "${id}" > /dev/null
+          file "${RUNNER_TEMP}/syncserver"
+          headers=$(readelf -S -W "${RUNNER_TEMP}/syncserver")
+          sections=$(grep -c '\.debug_' <<< "${headers}" || true)
+          echo "${sections} .debug_ sections"
+          if [ -n "${DEBUG_SUFFIX}" ]; then
+            grep -q '\.debug_info' <<< "${headers}" || { echo "::error::no debug info in the debug build ${image}"; exit 1; }
+            grep -q '\.debug_line' <<< "${headers}" || { echo "::error::no line tables in the debug build ${image}"; exit 1; }
+          elif [ "${sections}" != 0 ]; then
+            echo "::error::${image}: the Sync server is not stripped of its debug info"
+            exit 1
+          fi
+          rm -f "${RUNNER_TEMP}/syncserver"
 
       - name: The image was built
         id: built
@@ -575,7 +615,7 @@ jobs:
       - name: End-to-end tests${{ matrix.external_db && ' (your own database server)' || '' }}${{ matrix.sync_db == 'mysql' && ' (MySQL containers)' || '' }}${{ matrix.database_backend == 'mysql' && matrix.mysql_image && format(' ({0})', matrix.mysql_image) || '' }}${{ matrix.pg_major_move && ' (a PostgreSQL major move)' || '' }}
         env:
           REPOSITORY: ${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}
-          TAG: ${{ needs.prepare-env.outputs.service_tag }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
+          TAG: ${{ needs.prepare-env.outputs.service_tag }}${{ env.DEBUG_SUFFIX }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
           EXTERNAL_DB: ${{ matrix.external_db }}
           # your own MySQL lts server: the stack applies its SQL itself (MySQL 8 and PostgreSQL:
           # checked only; admin.yml has PostgreSQL the other way round), docs/databases.md#let-the-stack-apply-them
@@ -667,7 +707,7 @@ jobs:
       - name: Podman tests
         env:
           REPOSITORY: ${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}
-          TAG: ${{ needs.prepare-env.outputs.service_tag }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
+          TAG: ${{ needs.prepare-env.outputs.service_tag }}${{ env.DEBUG_SUFFIX }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
           SYNC_DB: ${{ matrix.sync_db }}
           FXA_DB: ${{ matrix.fxa_db }}
           EXTERNAL_DB: ${{ matrix.external_db }}
@@ -731,7 +771,7 @@ jobs:
       - name: End-to-end tests with self-hosted Mozilla accounts (${{ matrix.proxy }})
         env:
           REPOSITORY: ${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}
-          TAG: ${{ needs.prepare-env.outputs.service_tag }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
+          TAG: ${{ needs.prepare-env.outputs.service_tag }}${{ env.DEBUG_SUFFIX }}-${{ needs.prepare-env.outputs.build_date }}-linux-amd64
           # Mozilla's own images: early warning about a new release before fxa.yml builds it
           # (without mozilla/fxa#21709: the accounts on mysql:8 with mysql_native_password, as
           # the installs from before)
@@ -774,7 +814,8 @@ jobs:
     strategy:
       matrix:
         database_backend: [mysql, postgres]
-        image_type: [app, init]
+        # a debug run publishes only the Sync server images (its init images are the others')
+        image_type: ${{ fromJSON(inputs.debug && '["app"]' || '["app","init"]') }}
     runs-on: ubuntu-latest
 
     steps:
@@ -816,7 +857,8 @@ jobs:
         id: docker_tags
         run: |
           prefix="${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}:${{ env.SERVICE_NAME }}-${{ steps.image_name.outputs.docker_image_name_suffix }}"
-          echo "docker_tags={ \"tags\": [ \"${prefix}-${{ needs.prepare-env.outputs.service_tag }}-${{ needs.prepare-env.outputs.build_date }}\", \"${prefix}-${{ needs.prepare-env.outputs.service_tag }}\", \"${prefix}-latest\" ] }" >> ${GITHUB_OUTPUT}
+          # a debug run: -<release>-debug-<date>, -<release>-debug, -debug-latest
+          echo "docker_tags={ \"tags\": [ \"${prefix}-${{ needs.prepare-env.outputs.service_tag }}${DEBUG_SUFFIX}-${{ needs.prepare-env.outputs.build_date }}\", \"${prefix}-${{ needs.prepare-env.outputs.service_tag }}${DEBUG_SUFFIX}\", \"${prefix}${DEBUG_SUFFIX}-latest\" ] }" >> ${GITHUB_OUTPUT}
 
       - name: Create manifest list and push
         working-directory: ${{ runner.temp }}/digests
@@ -826,7 +868,7 @@ jobs:
 
       - name: Inspect image
         run: |
-          docker buildx imagetools inspect ${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}:${{ env.SERVICE_NAME }}-${{ steps.image_name.outputs.docker_image_name_suffix }}-latest
+          docker buildx imagetools inspect ${{ env.REPOSITORY_REGISTRY }}/${{ env.REPOSITORY_FULL_NAME }}:${{ env.SERVICE_NAME }}-${{ steps.image_name.outputs.docker_image_name_suffix }}${DEBUG_SUFFIX}-latest
 
   ## An entry of upstream-patches.yml in the release now (not applied any more) ##
   # red until it is removed and its when_released done; after publishing, not holding it back

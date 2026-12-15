@@ -10,7 +10,7 @@ What changed for those who run firefox-sync. A release gets the entries of Unrel
 
 ### Changed
 
-- Smaller images, by @ajctrl: the accounts image is about 460 MB to download instead of 935 MB (2 GB unpacked instead of 3.8 GB), the Sync server images about 135 MB instead of 215-225 MB (400-450 MB unpacked instead of 710-770 MB). The accounts image no longer ships what the stack does not run: the payments builds, the development and staging builds of the settings pages and their duplicate copy, Next.js's native compiler, and build caches. The Sync server images strip the server's debug information and no longer keep the Python wheel files in a layer. See [Images](docs/reference/images.md).
+- Smaller images, by @ajctrl: the accounts image is about 460 MB to download instead of 935 MB (2 GB unpacked instead of 3.8 GB), the Sync server images about 135 MB instead of 215-225 MB (400-450 MB unpacked instead of 710-770 MB). The accounts image no longer ships what the stack does not run: the payments builds, the development and staging builds of the settings pages and their duplicate copy, Next.js's native compiler, and build caches. The Sync server images strip the server's debug information and no longer keep the Python wheel files in a layer. To debug a crash, debug images keep it in full, under their own tags (`SYNC_IMAGE_TAG=debug-latest`): built by hand with syncstorage-rs.yml's `debug` input, or locally with one command. See [Images](docs/reference/images.md#sync-server) and [Troubleshooting](docs/troubleshooting.md#sync-server).
 
 ### Fixed
 
