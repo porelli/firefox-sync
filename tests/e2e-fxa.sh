@@ -1267,6 +1267,11 @@ check "$(as_fxa_auth "START TRANSACTION; UPDATE fxa.accounts SET verifierSetAt =
 # the code is the id_token's claims), to fxa-auth-sso: the same auth server on the same
 # databases, with its local mock IdP support, which is for NODE_ENV=dev only (tests/compose/fxa.yml)
 echo "== third-party sign-in through the accounts API (/v1/linked_account/login) and the test's provider (mock-idp, fxa-auth-sso)"
+# the OAuth clients and scopes, which an auth server writes at its start from its config
+oauth_config() { fxa_sql "SELECT (SELECT GROUP_CONCAT(CONCAT_WS('/', HEX(id), name, HEX(hashedSecret), redirectUri, trusted, canGrant, publicClient, allowedScopes) ORDER BY id) FROM fxa_oauth.clients),
+  (SELECT GROUP_CONCAT(CONCAT(scope, '/', hasScopedKeys) ORDER BY scope) FROM fxa_oauth.scopes)"; }
+oauth_before=$(oauth_config)
+check "$(grep -c 'apps/oldsync/1' <<< "${oauth_before}")" 1 "fxa_oauth's clients and scopes read (the comparison after the dev-mode auth server)"
 dc up -d --no-deps --scale mock-idp=1 --scale fxa-auth-sso=1 mock-idp fxa-auth-sso > "${WORK}/fxa-auth-sso.log" 2>&1
 for _ in $(seq 1 300); do [ "$(state mock-idp Health.Status) $(state fxa-auth-sso Health.Status)" = "healthy healthy" ] && break; sleep 1; done
 check "$(state mock-idp Health.Status) $(state fxa-auth-sso Health.Status)" "healthy healthy" "the test's sign-in provider and the auth server that trusts it run (mock-idp, fxa-auth-sso)"
@@ -1345,13 +1350,16 @@ fxa_sql "DELETE FROM fxa.unverifiedTokens WHERE tokenId IN (SELECT tokenId FROM 
 fxa_sql "DELETE FROM fxa.sessionTokens WHERE uid = UNHEX('${link_uid}') AND createdAt >= ${since}" > /dev/null
 check "$(account_links "${link_uid}") $(fxa_sql "SELECT COUNT(*) FROM fxa.totp WHERE uid = UNHEX('${link_uid}')")" "0 0" "the account as it was before"
 # the dev auth server and its provider gone again (0 replicas, as in tests/compose/fxa.yml)
+check "$(oauth_config)" "${oauth_before}" "the dev-mode auth server left fxa_oauth's clients and scopes as fxa-auth has them (not those of FxA's config/dev.json)"
 dc rm -sf fxa-auth-sso mock-idp > /dev/null 2>&1
-set_env FXA_SSO_LINK_EXISTING sometimes
-dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
-check "$? $(grep -c 'FXA_SSO_LINK_EXISTING="sometimes" is not valid: refuse' "${WORK}/fxa-policy-link.log") $(link_guard)" "1 1 0" "fxa-policy refuses FXA_SSO_LINK_EXISTING=sometimes before any change, and says why"
 set_env FXA_SSO_LINK_EXISTING ""
 dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
 check "$? $(link_guard) $(grep -c 'FXA_SSO_LINK_EXISTING=refuse' "${WORK}/fxa-policy-link.log")" "0 2 1" "FXA_SSO_LINK_EXISTING empty: refuse, the link guard back"
+# from refuse: an invalid value changes nothing (read as allow, it would drop both triggers)
+set_env FXA_SSO_LINK_EXISTING sometimes
+dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
+check "$? $(grep -c 'FXA_SSO_LINK_EXISTING="sometimes" is not valid: refuse' "${WORK}/fxa-policy-link.log") $(link_guard) $(as_ffs_admin 'SELECT ffs.link_guard_triggers()')" "1 1 2 2" \
+  "fxa-policy refuses FXA_SSO_LINK_EXISTING=sometimes before any change (the link guard kept), and says why"
 set_env FXA_SSO_LINK_EXISTING refuse
 # a start with the triggers as they are leaves them alone: no moment without them, and two runs
 # at once cannot collide on them (information_schema's CREATED: made again, a newer time)
@@ -1360,6 +1368,19 @@ triggers_before=$(fxa_triggers)
 sleep 1
 dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
 check "$? $(fxa_triggers)" "0 ${triggers_before}" "fxa-policy again: the sign-up policy's and the link guard's triggers left as they were, not dropped and made again"
+# what the admin UI reads counts a trigger as fxa-policy makes it: one with that name but another
+# body (made here by the database's root, another DEFINER too) is not the link guard, and
+# fxa-policy replaces it
+fxa_sql "DROP TRIGGER fxa.ffs_link_guard_update" > /dev/null
+fxa_sql "CREATE TRIGGER fxa.ffs_link_guard_update BEFORE UPDATE ON fxa.linkedAccounts FOR EACH ROW BEGIN END" > /dev/null
+check "$(link_guard) $(as_ffs_admin 'SELECT ffs.link_guard_triggers()')" "2 1" "a link guard trigger changed: ffs.link_guard_triggers() counts only the one as fxa-policy makes it"
+dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
+check "$? $(as_ffs_admin 'SELECT ffs.link_guard_triggers()') $(fxa_sql "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_name = 'ffs_link_guard_update' AND action_statement LIKE '%NEW.uid <> OLD.uid%'")" "0 2 1" \
+  "fxa-policy again: the changed trigger replaced"
+if runs admin; then
+  check "$(dc config 2> /dev/null | sed -n '/^  ffs-admin:/,/^  [a-z]/p' | grep -cE '^ +FXA_SSO_LINK_EXISTING: "?refuse"?$')" 1 \
+    "the admin UI gets FXA_SSO_LINK_EXISTING, to check the link guard against it"
+fi
 if [ "${FXA_DB_CONTAINERS:-1}" = 1 ] && runs admin; then
   echo "== access managed elsewhere: ffs_access keeps the sign-up allowlist and disables accounts by email, the admin UI read-only"
   ACCESS_PW="access$(date +%s)"

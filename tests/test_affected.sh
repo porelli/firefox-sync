@@ -85,6 +85,7 @@ expect "false false true" tests/caddy/mtls/admin.caddy
 expect "false false true" tests/compose/proxy-traefik.yml
 expect "false false true" tests/compose/fxa.yml
 expect "false false true" tests/mock_idp.mjs
+expect "false false true" tests/fxa-auth-sso-dev.json
 # no job: docs, other workflows' tests
 expect "${NONE}" README.md
 expect "${NONE}" config/quadlet/README.md

@@ -68,7 +68,11 @@ services:
   # fxa-auth-sso: fxa-auth as it is, on the same databases and Redis, with the accounts
   # service's local mock IdP support pointed at mock-idp. That support is for NODE_ENV=dev only
   # (the auth server refuses GOOGLE_AUTH_JWKS_URI otherwise), so this one runs as dev, and the
-  # stack's fxa-auth stays prod. It takes fxa-auth's keys and OAuth clients as they are
+  # stack's fxa-auth stays prod. NODE_ENV=dev would also load the image's config/dev.json first
+  # (FxA's local development settings: debug log, its passkeys, OTP and lockout, dev secrets):
+  # an empty one instead (tests/fxa-auth-sso-dev.json), so it runs with fxa-auth's environment,
+  # keys and OAuth clients (CONFIG_FILES) only. tests/e2e-fxa.sh checks that fxa_oauth's
+  # clients and scopes are the same after it
   mock-idp:
     image: ${FXA_IMAGE:-ghcr.io/porelli/firefox-sync}:${FXA_VERSION:-fxa-mono-latest}
     platform: linux/${FXA_ARCH:-amd64}
@@ -107,6 +111,7 @@ services:
     volumes:
       - fxa-keys:/fxa-keys:ro
       - caddy-ca:/caddy-ca:ro
+      - ../tests/fxa-auth-sso-dev.json:/fxa/packages/fxa-auth-server/dist/packages/fxa-auth-server/config/dev.json:ro
     ports: !reset []
     depends_on: !override
       fxa-auth:

@@ -81,7 +81,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     # snippets, its compose overrides (the accounts, your own server, the proxies), the test's sign-in provider
     tests/e2e-fxa.sh | tests/test_fxa_access.py | tests/test_fxa_admin.py | tests/test_fxa_browser.py \
       | tests/test_fxa_flow.py | tests/test_fxa_pairing.py | tests/browser/* | tests/caddy/* \
-      | tests/compose/fxa.yml | tests/compose/external-db-fxa.yml | tests/compose/proxy-*.yml | tests/mock_idp.mjs) jobs="fxa" ;;
+      | tests/compose/fxa.yml | tests/compose/external-db-fxa.yml | tests/compose/proxy-*.yml | tests/mock_idp.mjs | tests/fxa-auth-sso-dev.json) jobs="fxa" ;;
     # anything else (a new file, one no group names yet): every job
     *) jobs="all" ;;
   esac
