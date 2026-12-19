@@ -122,7 +122,7 @@
     firefox-sync-fxa-migrations.container, the chart's fxa-auth.yaml) already stop at
     "Access denied for user"; tests/helm-fxa.sh checks it with every image tested.
 
-# Not pinned yet: the pull request is not opened (porelli/fxa third-party-auth-flags, ea3145a098,
+# Not pinned yet: the pull request is not opened (porelli/fxa third-party-auth-flags, b0143d8b54,
 # on mozilla/fxa main c911921444). Once it has a number, fill pr and base (the merge base) and
 # uncomment. Release v1.350.0 takes the port (one import line of a test file differs).
 # - id: fxa-third-party-auth-flags
@@ -130,7 +130,7 @@
 #   pr: <number>
 #   head_repo: porelli/fxa
 #   base: c9119214445a15d8507c2b607e1d4e74972f352c
-#   sha: ea3145a09872d1ec90dc2929c527d38d80c93c85
+#   sha: b0143d8b5442e30b430ab1d55ef10f29f98879a8
 #   component: fxa-mono
 #   ports: upstream-patches/fxa-third-party-auth-flags
 #   why: >-

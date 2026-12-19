@@ -44,10 +44,10 @@ index 578eaff99b..f6cdeba3ab 100644
        default: 'com.mozilla.firefox.accounts.auth',
 diff --git a/packages/fxa-content-server/server/lib/configuration.test.js b/packages/fxa-content-server/server/lib/configuration.test.js
 new file mode 100644
-index 0000000000..12b95b3e1b
+index 0000000000..09e665a016
 --- /dev/null
 +++ b/packages/fxa-content-server/server/lib/configuration.test.js
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,134 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -125,7 +125,17 @@ index 0000000000..12b95b3e1b
 +      assert.ok(formAction(config).includes(APPLE_AUTH));
 +    });
 +
-+    for (const value of ['false', 'FALSE', '', '0', 'no', 'off', 'Off']) {
++    for (const value of [
++      'false',
++      'FALSE',
++      '',
++      '0',
++      'no',
++      'off',
++      'Off',
++      ' off ',
++      'false\n',
++    ]) {
 +      it(`turns both off with ${JSON.stringify(
 +        value
 +      )}, and leaves them out of the CSP form-action`, () => {
@@ -383,14 +393,14 @@ index c15a3e8451..0142b96bfa 100644
      it('emits glean metrics startGoogleAuthFromIndex', async () => {
        renderWith({
 diff --git a/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx b/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx
-index 83fc82db4f..a2beb9e45f 100644
+index 83fc82db4f..bfa5dad171 100644
 --- a/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx
 +++ b/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx
 @@ -28,6 +28,7 @@ export type ThirdPartyAuthProps = {
   * ThirdPartyAuth component
   * A React component that renders Google and Apple third-party authentication buttons.
   * It handles user sign-in with the respective provider when the buttons are clicked.
-+ * A provider's button is only rendered when its `enabled` config is true.
++ * A provider's button is only rendered when its `enabled` config is on.
   */
  const ThirdPartyAuth = ({
    onContinueWithGoogle,
