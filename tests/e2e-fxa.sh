@@ -1237,33 +1237,129 @@ fxa_sql "UPDATE ffs.settings SET value = 'unlimited' WHERE name = 'max_accounts'
 check "$(fxa_sql "SELECT COALESCE(ffs.signup_refusal('nobody@example.com'), 'allowed')")" allowed "max accounts unlimited: allowed (@example.com on the list)"
 # the link guard (docs/accounts.md#linking-a-login-to-an-existing-account): what fxa-auth's
 # createLinkedAccount inserts, as its database user, for any providerId. An account with a
-# password refused; one without (as the new-account path creates it, then links it) allowed
+# password refused; one without (as the new-account path creates it, then links it) allowed.
+# The account: one with a password, enabled, confirmed, without two-step authentication (added
+# below, for allow)
 echo "== third-party logins: never linked to an account that has a password (FXA_SSO_LINK_EXISTING)"
-link_uid=$(fxa_sql "SELECT HEX(uid) FROM fxa.accounts WHERE verifierSetAt > 0 ORDER BY createdAt LIMIT 1")
+link_refused='Third-party sign-in refused: the account has a password (FXA_SSO_LINK_EXISTING=refuse)'
+link_uid=$(fxa_sql "SELECT HEX(uid) FROM fxa.accounts a WHERE verifierSetAt > 0 AND disabledAt IS NULL AND emailVerified = 1
+  AND NOT EXISTS (SELECT 1 FROM fxa.totp t WHERE t.uid = a.uid) ORDER BY createdAt LIMIT 1")
 link_insert() { echo "INSERT INTO fxa.linkedAccounts (uid, id, providerId, authAt, enabled) VALUES (UNHEX('${link_uid}'), 'ffs-e2e-link-$1', $1, 1, 1)"; }
 links() { fxa_sql "SELECT COUNT(*) FROM fxa.linkedAccounts WHERE id LIKE 'ffs-e2e-link-%'"; }
-link_guard() { fxa_sql "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = 'fxa' AND trigger_name = 'ffs_link_guard' AND event_object_table = 'linkedAccounts' AND action_timing = 'BEFORE' AND event_manipulation = 'INSERT'"; }
-check "$([ -n "${link_uid}" ] && echo 1) $(link_guard)" "1 1" "fxa-policy installed the link guard (FXA_SSO_LINK_EXISTING=refuse in .env)"
+account_links() { fxa_sql "SELECT COUNT(*) FROM fxa.linkedAccounts WHERE uid = UNHEX('$1')"; }
+# both triggers, as fxa-policy makes them
+link_guard() { fxa_sql "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = 'fxa' AND event_object_table = 'linkedAccounts' AND action_timing = 'BEFORE'
+  AND ((trigger_name = 'ffs_link_guard' AND event_manipulation = 'INSERT') OR (trigger_name = 'ffs_link_guard_update' AND event_manipulation = 'UPDATE'))"; }
+check "$([ -n "${link_uid}" ] && echo 1) $(link_guard) $(as_ffs_admin 'SELECT ffs.link_guard_triggers()')" "1 2 2" \
+  "fxa-policy installed the link guard (FXA_SSO_LINK_EXISTING=refuse in .env), its two triggers, as ffs_admin sees them (ffs.link_guard_triggers())"
+check "$(fxa_sql "SELECT COUNT(DISTINCT DEFINER), MAX(DEFINER) = (SELECT DEFINER FROM information_schema.triggers WHERE trigger_name = 'ffs_signup_policy') FROM information_schema.triggers WHERE trigger_name IN ('ffs_link_guard', 'ffs_link_guard_update')" | tr '\t' ' ')" "1 1" \
+  "the link guard installed by the sign-up policy's user (the DEFINER of ffs_signup_policy)"
 for provider in 1 2 3; do
-  check "$(as_fxa_auth "$(link_insert "${provider}")" | grep -c 'Third-party sign-in refused: the account has a password (FXA_SSO_LINK_EXISTING=refuse)') $(links)" "1 0" \
+  check "$(as_fxa_auth "$(link_insert "${provider}")" | grep -cF "${link_refused}") $(links)" "1 0" \
     "the link of a login (providerId ${provider}) to an account with a password refused, as fxa-auth's user"
 done
 # the new-account path: the account made without a password (verifierSetAt 0), then linked; rolled back
 check "$(as_fxa_auth "START TRANSACTION; UPDATE fxa.accounts SET verifierSetAt = 0 WHERE uid = UNHEX('${link_uid}'); $(link_insert 3); SELECT COUNT(*) FROM fxa.linkedAccounts WHERE id = 'ffs-e2e-link-3'; ROLLBACK") $(links) $(fxa_sql "SELECT verifierSetAt > 0 FROM fxa.accounts WHERE uid = UNHEX('${link_uid}')")" "1 0 1" \
   "an account without a password (a new third-party login's) is linked"
+
+# through the accounts API as Firefox's pages call it (POST /v1/linked_account/login, the code of
+# the provider's redirect), Google's and Apple's logins from the test's provider (tests/mock_idp.mjs:
+# the code is the id_token's claims), to fxa-auth-sso: the same auth server on the same
+# databases, with its local mock IdP support, which is for NODE_ENV=dev only (tests/compose/fxa.yml)
+echo "== third-party sign-in through the accounts API (/v1/linked_account/login) and the test's provider (mock-idp, fxa-auth-sso)"
+dc up -d --no-deps --scale mock-idp=1 --scale fxa-auth-sso=1 mock-idp fxa-auth-sso > "${WORK}/fxa-auth-sso.log" 2>&1
+for _ in $(seq 1 300); do [ "$(state mock-idp Health.Status) $(state fxa-auth-sso Health.Status)" = "healthy healthy" ] && break; sleep 1; done
+check "$(state mock-idp Health.Status) $(state fxa-auth-sso Health.Status)" "healthy healthy" "the test's sign-in provider and the auth server that trusts it run (mock-idp, fxa-auth-sso)"
+# sso_login <google|apple> <email> <sub>: "<body> <HTTP status>"
+sso_login() {
+  local code
+  code=$(printf '{"sub":"%s","email":"%s","email_verified":true}' "$3" "$2" | base64 | tr -d '\n=' | tr '+/' '-_')
+  dc exec -T syncstorage curl -s -m 30 -w ' %{http_code}' -H 'Content-Type: application/json' \
+    -d "{\"provider\":\"$1\",\"code\":\"${code}\"}" http://fxa-auth-sso:9000/v1/linked_account/login < /dev/null
+}
+errno_of() { grep -o '"errno":[0-9]*' <<< "$1" | cut -d: -f2; }
+# the emails Mailpit caught for an address
+mails() { dc exec -T syncstorage curl -s -m 10 "http://mailpit:8025/api/v1/search?query=to:$1" < /dev/null | grep -o '"messages_count":[0-9]*' | cut -d: -f2; }
+# what the auth server logs of a refusal: the request's summary, 500 and errno 999 (the
+# database's message only at its trace level)
+refused_logged() { dc logs --no-log-prefix fxa-auth-sso 2>&1 | grep -F 'request.summary' | grep -F '"path":"/v1/linked_account/login"' | grep -cF '"errno":999'; }
+link_email=$(fxa_sql "SELECT email FROM fxa.accounts WHERE uid = UNHEX('${link_uid}')")
+link_mails=$(mails "${link_email}")
+logged_before=$(refused_logged)
+for provider in google apple; do
+  out=$(sso_login "${provider}" "${link_email}" "ffs-e2e-${provider}-password")
+  check "${out##* } $(errno_of "${out}") $(account_links "${link_uid}") $(fxa_sql "SELECT verifierSetAt > 0 FROM fxa.accounts WHERE uid = UNHEX('${link_uid}')")" "500 999 0 1" \
+    "a ${provider} login with the email of an account that has a password: refused (500, errno 999), nothing linked, the account as it was"
+done
+check "$(( $(refused_logged) - logged_before ))" 2 "the auth server's log has both refusals (request.summary: 500, errno 999, /v1/linked_account/login)"
+# a new email: the account made without a password, then linked; one the sign-up policy refuses: none
+new_email=ffs-e2e-sso-$(date +%s)@example.com
+out=$(sso_login google "${new_email}" ffs-e2e-google-new)
+new_uid=$(fxa_sql "SELECT HEX(uid) FROM fxa.accounts WHERE normalizedEmail = '${new_email}'")
+check "${out##* } $(fxa_sql "SELECT verifierSetAt FROM fxa.accounts WHERE uid = UNHEX('${new_uid}')") $(fxa_sql "SELECT providerId FROM fxa.linkedAccounts WHERE uid = UNHEX('${new_uid}')")" "200 0 1" \
+  "a google login with a new email: its account made without a password, then linked"
+out=$(sso_login apple ffs-e2e-sso@example.org ffs-e2e-apple-refused)
+check "${out##* } $(errno_of "${out}") $(fxa_sql "SELECT COUNT(*) FROM fxa.accounts WHERE normalizedEmail = 'ffs-e2e-sso@example.org'")" "500 999 0" \
+  "an apple login with an email the sign-up policy refuses (the trigger on fxa.accounts): 500, errno 999, no account"
+# a link moved to the account with a password, as an UPDATE or an upsert (not what FxA does
+# today): refused as fxa-auth's user; a change that keeps the account passes
+check "$(as_fxa_auth "UPDATE fxa.linkedAccounts SET uid = UNHEX('${link_uid}') WHERE uid = UNHEX('${new_uid}')" | grep -cF "${link_refused}") $(account_links "${new_uid}") $(account_links "${link_uid}")" "1 1 0" \
+  "UPDATE of a link onto an account with a password refused, as fxa-auth's user (ffs_link_guard_update)"
+check "$(as_fxa_auth "INSERT INTO fxa.linkedAccounts (uid, id, providerId, authAt, enabled) VALUES (UNHEX('${new_uid}'), 'ffs-e2e-google-new', 1, 1, 1) ON DUPLICATE KEY UPDATE uid = UNHEX('${link_uid}')" | grep -cF "${link_refused}") $(account_links "${new_uid}") $(account_links "${link_uid}")" "1 1 0" \
+  "INSERT ... ON DUPLICATE KEY UPDATE moving a link onto an account with a password refused"
+check "$(as_fxa_auth "UPDATE fxa.linkedAccounts SET authAt = authAt + 1 WHERE uid = UNHEX('${new_uid}'); SELECT ROW_COUNT()")" 1 "an UPDATE of a link that keeps its account passes"
+# a link made before the password keeps signing in after it (docs: the query that finds them,
+# the DELETE that unlinks)
+fxa_sql "UPDATE fxa.accounts SET verifierSetAt = UNIX_TIMESTAMP() * 1000 WHERE uid = UNHEX('${new_uid}')" > /dev/null
+out=$(sso_login google "${new_email}" ffs-e2e-google-new)
+links_with_password="SELECT HEX(l.uid) AS uid, a.email, l.providerId, l.id AS login, FROM_UNIXTIME(l.authAt / 1000) AS last_used
+  FROM fxa.linkedAccounts l JOIN fxa.accounts a ON a.uid = l.uid
+  WHERE a.verifierSetAt > 0"
+check "${out##* } $(fxa_sql "${links_with_password}" | cut -f1,3 | tr '\t' ' ' | paste -sd, -)" "200 ${new_uid} 1" \
+  "a link made before the password still signs in once it is set, the query of the docs lists it (and only it)"
+fxa_sql "DELETE FROM fxa.linkedAccounts WHERE uid = UNHEX('${new_uid}') AND providerId = 1;" > /dev/null
+out=$(sso_login google "${new_email}" ffs-e2e-google-new)
+check "${out##* } $(account_links "${new_uid}")" "500 0" "unlinked as the docs say: the same login refused now"
+as_ffs_admin "CALL ffs.disable_account(UNHEX('${new_uid}')); CALL ffs.delete_account(UNHEX('${new_uid}'))" > /dev/null
+check "$(fxa_sql "SELECT COUNT(*) FROM fxa.accounts WHERE uid = UNHEX('${new_uid}')")" 0 "the third-party account deleted again"
+check "$(mails "${link_email}")" "${link_mails}" "no email to the account with a password for the refused logins"
+
 set_env FXA_SSO_LINK_EXISTING allow
 dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
-check "$? $(link_guard) $(grep -c 'FXA_SSO_LINK_EXISTING=allow' "${WORK}/fxa-policy-link.log")" "0 0 1" "FXA_SSO_LINK_EXISTING=allow: fxa-policy drops the link guard, and warns"
+check "$? $(link_guard) $(as_ffs_admin 'SELECT ffs.link_guard_triggers()') $(grep -c 'FXA_SSO_LINK_EXISTING=allow' "${WORK}/fxa-policy-link.log")" "0 0 0 1" "FXA_SSO_LINK_EXISTING=allow: fxa-policy drops the link guard, and warns"
 as_fxa_auth "$(link_insert 3)" > /dev/null
 check "$(links)" 1 "with allow, a login linked to an account with a password, as before"
 fxa_sql "DELETE FROM fxa.linkedAccounts WHERE id LIKE 'ffs-e2e-link-%'" > /dev/null
+# through the API, with two-step authentication on the account: linked, the "New account linked"
+# email sent, and the session waits for the code (the second step stays)
+since=$(fxa_sql "SELECT UNIX_TIMESTAMP() * 1000")
+since=${since%.*}
+fxa_sql "INSERT INTO fxa.totp (uid, sharedSecret, epoch, createdAt, verified, enabled) VALUES (UNHEX('${link_uid}'), 'ffse2etotpsecret', 0, ${since}, 1, 1)" > /dev/null
+out=$(sso_login google "${link_email}" ffs-e2e-google-allow)
+for _ in $(seq 1 30); do [ "$(mails "${link_email}")" -gt "${link_mails}" ] && break; sleep 1; done
+check "${out##* } $(grep -o '"verificationMethod":"[^"]*"' <<< "${out}") $(account_links "${link_uid}") $(fxa_sql "SELECT COUNT(*) FROM fxa.sessionTokens s JOIN fxa.unverifiedTokens u ON u.tokenId = s.tokenId WHERE s.uid = UNHEX('${link_uid}') AND s.createdAt >= ${since}") $(( $(mails "${link_email}") - link_mails ))" \
+  '200 "verificationMethod":"totp-2fa" 1 1 1' "with allow: a login linked to an account with a password and 2-step on, an email sent, the session still waiting for the code"
+fxa_sql "DELETE FROM fxa.linkedAccounts WHERE uid = UNHEX('${link_uid}')" > /dev/null
+fxa_sql "DELETE FROM fxa.totp WHERE uid = UNHEX('${link_uid}')" > /dev/null
+fxa_sql "DELETE FROM fxa.unverifiedTokens WHERE tokenId IN (SELECT tokenId FROM fxa.sessionTokens WHERE uid = UNHEX('${link_uid}') AND createdAt >= ${since})" > /dev/null
+fxa_sql "DELETE FROM fxa.sessionTokens WHERE uid = UNHEX('${link_uid}') AND createdAt >= ${since}" > /dev/null
+check "$(account_links "${link_uid}") $(fxa_sql "SELECT COUNT(*) FROM fxa.totp WHERE uid = UNHEX('${link_uid}')")" "0 0" "the account as it was before"
+# the dev auth server and its provider gone again (0 replicas, as in tests/compose/fxa.yml)
+dc rm -sf fxa-auth-sso mock-idp > /dev/null 2>&1
 set_env FXA_SSO_LINK_EXISTING sometimes
 dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
 check "$? $(grep -c 'FXA_SSO_LINK_EXISTING="sometimes" is not valid: refuse' "${WORK}/fxa-policy-link.log") $(link_guard)" "1 1 0" "fxa-policy refuses FXA_SSO_LINK_EXISTING=sometimes before any change, and says why"
 set_env FXA_SSO_LINK_EXISTING ""
 dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
-check "$? $(link_guard) $(grep -c 'FXA_SSO_LINK_EXISTING=refuse' "${WORK}/fxa-policy-link.log")" "0 1 1" "FXA_SSO_LINK_EXISTING empty: refuse, the link guard back"
+check "$? $(link_guard) $(grep -c 'FXA_SSO_LINK_EXISTING=refuse' "${WORK}/fxa-policy-link.log")" "0 2 1" "FXA_SSO_LINK_EXISTING empty: refuse, the link guard back"
 set_env FXA_SSO_LINK_EXISTING refuse
+# a start with the triggers as they are leaves them alone: no moment without them, and two runs
+# at once cannot collide on them (information_schema's CREATED: made again, a newer time)
+fxa_triggers() { fxa_sql "SELECT GROUP_CONCAT(CONCAT(TRIGGER_NAME, '@', CREATED) ORDER BY TRIGGER_NAME) FROM information_schema.triggers WHERE trigger_schema = 'fxa' AND trigger_name LIKE 'ffs\_%'"; }
+triggers_before=$(fxa_triggers)
+sleep 1
+dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
+check "$? $(fxa_triggers)" "0 ${triggers_before}" "fxa-policy again: the sign-up policy's and the link guard's triggers left as they were, not dropped and made again"
 if [ "${FXA_DB_CONTAINERS:-1}" = 1 ] && runs admin; then
   echo "== access managed elsewhere: ffs_access keeps the sign-up allowlist and disables accounts by email, the admin UI read-only"
   ACCESS_PW="access$(date +%s)"
@@ -1272,7 +1368,7 @@ if [ "${FXA_DB_CONTAINERS:-1}" = 1 ] && runs admin; then
   set_env FXA_SIGNUP_ALLOWLIST ""
   dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-access.log" 2>&1
   check "$? $(fxa_sql "SELECT GROUP_CONCAT(entry) FROM ffs.signup_allowlist")" "0 @example.com" "fxa-policy with ADMIN_ACCESS_EXTERNAL: the allowlist's rows left as they are"
-  check "$(link_guard) $(as_fxa_auth "$(link_insert 3)" | grep -c 'FXA_SSO_LINK_EXISTING=refuse') $(links)" "1 1 0" "with ADMIN_ACCESS_EXTERNAL the link guard is the same"
+  check "$(link_guard) $(as_fxa_auth "$(link_insert 3)" | grep -c 'FXA_SSO_LINK_EXISTING=refuse') $(links)" "2 1 0" "with ADMIN_ACCESS_EXTERNAL the link guard is the same"
   as_ffs_access() { dc exec -T -e MYSQL_PWD="${ACCESS_PW}" fxa-db "${DB_CLIENT}" -uffs_access -h 127.0.0.1 --protocol=tcp -sN -e "$1" < /dev/null 2>&1 | grep -v '^WARNING: '; }
   access_grants() { as_ffs_access 'SHOW GRANTS' | grep -cE 'GRANT (SELECT, INSERT, DELETE ON `?ffs`?\.`?signup_allowlist`?|EXECUTE ON PROCEDURE `?ffs`?\.`?((disable|enable|delete)_account_by_email|disable_accounts_not_allowed)`?) '; }
   check "$(access_grants) $(as_ffs_access 'SHOW GRANTS' | grep -c ' ON ')" "5 6" "ffs_access: the allowlist's rows, the three procedures by email and the sweep, nothing else"

@@ -62,6 +62,60 @@ services:
       timeout: 5s
     restart: "no"
 
+  # third-party sign-in without Google or Apple, for the link guard's checks of tests/e2e-fxa.sh
+  # (none by default: it starts both, then removes them). mock-idp (tests/mock_idp.mjs, in the
+  # accounts image's Node): the token endpoint and keys of Google's and Apple's logins.
+  # fxa-auth-sso: fxa-auth as it is, on the same databases and Redis, with the accounts
+  # service's local mock IdP support pointed at mock-idp. That support is for NODE_ENV=dev only
+  # (the auth server refuses GOOGLE_AUTH_JWKS_URI otherwise), so this one runs as dev, and the
+  # stack's fxa-auth stays prod. It takes fxa-auth's keys and OAuth clients as they are
+  mock-idp:
+    image: ${FXA_IMAGE:-ghcr.io/porelli/firefox-sync}:${FXA_VERSION:-fxa-mono-latest}
+    platform: linux/${FXA_ARCH:-amd64}
+    # none by default (tests/healthy.sh skips a service with 0 replicas)
+    deploy:
+      replicas: 0
+    entrypoint: ["node", "/mock_idp.mjs"]
+    volumes:
+      - ../tests/mock_idp.mjs:/mock_idp.mjs:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8000/__heartbeat__').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      <<: *health-test
+    restart: "no"
+
+  fxa-auth-sso:
+    extends:
+      file: ../compose/fxa.yml
+      service: fxa-auth
+    # none by default (tests/healthy.sh skips a service with 0 replicas)
+    deploy:
+      replicas: 0
+    command: [node, bin/key_server.js]
+    environment:
+      <<: *trust-caddy
+      NODE_ENV: dev
+      GOOGLE_AUTH_CLIENT_ID: ffs-e2e-google
+      GOOGLE_AUTH_TOKEN_ENDPOINT: http://mock-idp:8000/token
+      GOOGLE_AUTH_JWKS_URI: http://mock-idp:8000/jwks
+      GOOGLE_AUTH_ISSUER: http://mock-idp:8000
+      APPLE_AUTH_CLIENT_ID: ffs-e2e-apple
+      APPLE_AUTH_TOKEN_ENDPOINT: http://mock-idp:8000/token
+      APPLE_AUTH_JWKS_URI: http://mock-idp:8000/jwks
+      APPLE_AUTH_ISSUER: http://mock-idp:8000
+    volumes:
+      - fxa-keys:/fxa-keys:ro
+      - caddy-ca:/caddy-ca:ro
+    ports: !reset []
+    depends_on: !override
+      fxa-auth:
+        condition: service_healthy
+      mock-idp:
+        condition: service_healthy
+    healthcheck: *health-test
+    restart: "no"
+
   # the admin UI and sign-up policy under test
   fxa-policy:
     pull_policy: missing

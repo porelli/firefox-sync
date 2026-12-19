@@ -1121,7 +1121,7 @@ affected_jobs() { # files...
       tests/docker-compose.external-db-fxa-test.yml|tests/compose/external-db-fxa.yml) add "EXTERNAL_DB=1 e2e-fxa" ;;
       tests/fxa-upgrade.sh|tests/test_fxa_upgrade.py) add fxa-upgrade ;;
       tests/test_fxa_*.py|tests/browser/*) add e2e-fxa helm-fxa-mysql ;;
-      tests/e2e-fxa.sh|tests/docker-compose.fxa-test.yml|tests/compose/fxa.yml|tests/Caddyfile.fxa) add e2e-fxa ;;
+      tests/e2e-fxa.sh|tests/docker-compose.fxa-test.yml|tests/compose/fxa.yml|tests/Caddyfile.fxa|tests/mock_idp.mjs) add e2e-fxa ;;
       tests/docker-compose.admin-build.yml|tests/compose/admin-build.yml) add e2e-mysql e2e-postgres e2e-fxa ;;
       tests/podman.sh) add podman ;;
       # the questions of the setup: the suites that run it (tests/setup_output.sh needs no VM: CI's docs.yml)

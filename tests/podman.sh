@@ -1405,6 +1405,8 @@ if [ -z "${SKIP_FXA:-}" ]; then
   # max accounts: not asked here (the last question), unlimited and managed in the admin UI
   check "$(cat "${QUADLET_DIR}/firefox-sync-fxa-policy.container" "${QUADLET_DIR}/firefox-sync-admin.container" | grep -cxF 'Environment="FXA_MAX_ACCOUNTS=initial:unlimited"')" 2 \
     "FXA_MAX_ACCOUNTS=initial:unlimited in the sign-up policy and admin UI quadlets"
+  # the link guard: .env-example's refuse, in the sign-up policy's quadlet
+  check "$(grep -cxF 'Environment="FXA_SSO_LINK_EXISTING=refuse"' "${QUADLET_DIR}/firefox-sync-fxa-policy.container")" 1 "FXA_SSO_LINK_EXISTING=refuse in the sign-up policy quadlet"
   # the security history: not asked here either (EOF), off in the auth server and the admin UI;
   # never the sign-in code skipped for a known IP address
   check "$(cat "${QUADLET_DIR}/firefox-sync-fxa-auth.container" "${QUADLET_DIR}/firefox-sync-admin.container" | grep -cxE 'Environment="(ACCOUNT_EVENTS_ENABLED|FXA_ACCOUNT_EVENTS)=false"|Environment="IP_PROFILING_RECENCY=0"')" 3 \
@@ -1545,6 +1547,8 @@ if [ -z "${SKIP_FXA:-}" ]; then
   journalctl --user -u firefox-sync-fxa-policy.service --no-pager 2> /dev/null | grep -m1 "sign-ups:"
   check "$(journalctl --user -u firefox-sync-fxa-policy.service --no-pager 2> /dev/null | grep -q 'max accounts: unlimited (FXA_MAX_ACCOUNTS=initial:unlimited' && echo yes)" yes \
     "fxa-policy set max accounts (quadlets)"
+  check "$(journalctl --user -u firefox-sync-fxa-policy.service --no-pager 2> /dev/null | grep -q 'a login is never linked to an account that has a password (FXA_SSO_LINK_EXISTING=refuse)' && echo yes)" yes \
+    "fxa-policy installed the link guard (quadlets)"
   # the gate reaches the accounts API by its network alias: give it the same time as the checks above
   gate=""
   for _ in $(seq 1 30); do

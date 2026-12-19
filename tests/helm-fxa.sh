@@ -618,13 +618,19 @@ fxa_objects_lint() {
     || fail "auth's migrations are not the Quadlet's firefox-sync-fxa-migrations: ${mig}"
   [[ "$(fxa_auth_pod --set existingSecret=mine | jq -r '.metadata.annotations | has("checksum/secrets")')" == false ]] || fail "existingSecret: checksum/secrets of a Secret the chart does not have"
   # the policy: your own server's policy user and its password, else FxA's user's pair
-  fxa_policy_env() { jq -c '[.spec.initContainers[] | select(.name == "policy") | .env[] | select(.name | test("^FXA_(DB_ROOT|SIGNUP|MAX)"))
+  fxa_policy_env() { jq -c '[.spec.initContainers[] | select(.name == "policy") | .env[] | select(.name | test("^FXA_(DB_ROOT|SIGNUP|MAX|SSO)"))
     | {(.name): (.value // .valueFrom.secretKeyRef.key)}] | add' <<< "$1"; }
-  [[ "$(fxa_policy_env "${out}")" == '{"FXA_DB_ROOT_USER":"","FXA_DB_ROOT_PASSWORD":"","FXA_SIGNUPS":"allowlist","FXA_SIGNUP_ALLOWLIST":"@example.test,you@example.org","FXA_MAX_ACCOUNTS":"initial:unlimited"}' ]] \
+  [[ "$(fxa_policy_env "${out}")" == '{"FXA_DB_ROOT_USER":"","FXA_DB_ROOT_PASSWORD":"","FXA_SIGNUPS":"allowlist","FXA_SIGNUP_ALLOWLIST":"@example.test,you@example.org","FXA_MAX_ACCOUNTS":"initial:unlimited","FXA_SSO_LINK_EXISTING":"refuse"}' ]] \
     || fail "the policy's env: $(fxa_policy_env "${out}")"
+  # the link guard: allow passed on; fxa.sso or its linkExisting null is refuse, not a template error
+  local sso
+  for sso in "fxa.sso.linkExisting=allow allow" "fxa.sso=null refuse" "fxa.sso.linkExisting=null refuse"; do
+    [[ "$(fxa_auth_pod --set "${sso% *}" | jq -r '.spec.initContainers[] | select(.name == "policy") | .env[] | select(.name == "FXA_SSO_LINK_EXISTING") | .value')" == "${sso##* }" ]] \
+      || fail "--set ${sso% *}: FXA_SSO_LINK_EXISTING is not ${sso##* }"
+  done
   out=$(helm template test-release "${CHART_DIR}" -f "${CHART_DIR}/ci/fxa-external-values.yaml" --set-string fxa.maxAccounts=5 | manifests \
     | jq -c '.[] | select(.kind == "Deployment" and .metadata.name == "test-release-firefox-sync-fxa-auth") | .spec.template')
-  [[ "$(fxa_policy_env "${out}")" == '{"FXA_DB_ROOT_USER":"ffs_policy","FXA_DB_ROOT_PASSWORD":"FXA_MYSQL_POLICY_PASSWORD","FXA_SIGNUPS":"open","FXA_SIGNUP_ALLOWLIST":"","FXA_MAX_ACCOUNTS":"5"}' ]] \
+  [[ "$(fxa_policy_env "${out}")" == '{"FXA_DB_ROOT_USER":"ffs_policy","FXA_DB_ROOT_PASSWORD":"FXA_MYSQL_POLICY_PASSWORD","FXA_SIGNUPS":"open","FXA_SIGNUP_ALLOWLIST":"","FXA_MAX_ACCOUNTS":"5","FXA_SSO_LINK_EXISTING":"refuse"}' ]] \
     || fail "your own accounts server: the policy's env: $(fxa_policy_env "${out}")"
   jq -e '.spec.initContainers[] | select(.name == "wait-db") | .image == "docker.io/library/mariadb:lts" and (.args[0] | contains("mariadb-admin --connect-timeout=5 -h \"fxadb.example.test\" -P \"3306\" ping"))' <<< "${out}" > /dev/null \
     || fail "your own MariaDB server: wait-db"
@@ -1243,10 +1249,12 @@ fxa_e2e_main() {
     grep -q '^.*ffs_admin: created by the administrator of the database server, granting$' <<< "${out}" || fail "the policy did not find ffs_admin made by the administrator: ${out}"
     [[ "$(fxa_db_sql "SELECT DEFINER FROM information_schema.triggers WHERE trigger_name = 'ffs_signup_policy'")" == "ffs_policy@%" ]] \
       || fail "the sign-up policy's trigger: $(fxa_db_sql "SELECT DEFINER FROM information_schema.triggers WHERE trigger_name = 'ffs_signup_policy'")"
+    [[ "$(fxa_db_sql "SELECT GROUP_CONCAT(DEFINER ORDER BY TRIGGER_NAME) FROM information_schema.triggers WHERE trigger_name IN ('ffs_link_guard', 'ffs_link_guard_update')")" == "ffs_policy@%,ffs_policy@%" ]] \
+      || fail "the link guard's triggers: $(fxa_db_sql "SELECT GROUP_CONCAT(DEFINER ORDER BY TRIGGER_NAME) FROM information_schema.triggers WHERE trigger_name IN ('ffs_link_guard', 'ffs_link_guard_update')")"
     local fxa_plugin=caching_sha2_password
     [[ ${db_image##*:} == 8* ]] && fxa_plugin=mysql_native_password
     [[ "$(fxa_db_sql "SELECT plugin FROM mysql.user WHERE user = 'fxa'")" == "${fxa_plugin}" ]] || fail "fxa on $(fxa_db_sql "SELECT plugin FROM mysql.user WHERE user = 'fxa'")"
-    check "your own server: no ${FULL}-fxa-db, its NetworkPolicy neither (only fxa-redis'); the policy as ffs_policy (its trigger's DEFINER), no CREATE USER, ffs_admin the administrator's; fxa on ${fxa_plugin}"
+    check "your own server: no ${FULL}-fxa-db, its NetworkPolicy neither (only fxa-redis'); the policy as ffs_policy (its triggers' DEFINER, the link guard's too), no CREATE USER, ffs_admin the administrator's; fxa on ${fxa_plugin}"
   fi
 
   # Redis' password (chart-only): auth's clients authenticate (requests that use its rate
@@ -1813,11 +1821,12 @@ PY
       kubectl rollout status "deploy/${FULL}-${name}" --timeout 15m > /dev/null || fail "${FULL}-${name} not back after the restore"
     done
     [[ "$(fxa_db_sql "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_name = 'ffs_signup_policy'")" == 1 ]] || fail "the sign-up policy's trigger not installed again after the restore"
+    [[ "$(fxa_db_sql "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_name IN ('ffs_link_guard', 'ffs_link_guard_update')")" == 2 ]] || fail "the link guard's triggers not installed again after the restore"
     # (--ignore-not-found: the Jobs of kubectl create job --from=cronjob are the CronJob's, which
     # keeps the newest 3 that succeeded, successfulJobsHistoryLimit; SYNC_BACKEND=postgres' two
     # more restores make backup-now-2 an older one)
     kubectl delete job backup-now-2 restore-accounts --ignore-not-found --wait=true > /dev/null
-    check "the accounts restored whole as docs/backups.md#restore-on-kubernetes says (${accounts_run}, into the five dropped): their rows, ffs' ${ffs_views} views and the procedures with their DEFINER, the events as dumped${sync_restored}; the servers back, the policy's trigger again"
+    check "the accounts restored whole as docs/backups.md#restore-on-kubernetes says (${accounts_run}, into the five dropped): their rows, ffs' ${ffs_views} views and the procedures with their DEFINER, the events as dumped${sync_restored}; the servers back, the policy's trigger and the link guard's again"
     fxa_client_pod backups-card
     got=$(fxa_py backups-card <<'PY'
 import re, time

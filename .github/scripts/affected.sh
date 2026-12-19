@@ -78,10 +78,10 @@ while IFS= read -r path || [ -n "${path}" ]; do
     tests/compose/admin-build.yml | tests/compose/demo.yml | tests/compose/external-db.yml \
       | tests/demo_seed.py | tests/conftest.py | tests/notify_sink.py) jobs="compose fxa" ;;
     # tests/e2e-fxa.sh only: its Python tests, the Firefox image, the access-control Caddy
-    # snippets, its compose overrides (the accounts, your own server, the proxies)
+    # snippets, its compose overrides (the accounts, your own server, the proxies), the test's sign-in provider
     tests/e2e-fxa.sh | tests/test_fxa_access.py | tests/test_fxa_admin.py | tests/test_fxa_browser.py \
       | tests/test_fxa_flow.py | tests/test_fxa_pairing.py | tests/browser/* | tests/caddy/* \
-      | tests/compose/fxa.yml | tests/compose/external-db-fxa.yml | tests/compose/proxy-*.yml) jobs="fxa" ;;
+      | tests/compose/fxa.yml | tests/compose/external-db-fxa.yml | tests/compose/proxy-*.yml | tests/mock_idp.mjs) jobs="fxa" ;;
     # anything else (a new file, one no group names yet): every job
     *) jobs="all" ;;
   esac

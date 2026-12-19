@@ -84,6 +84,7 @@ expect "false false true" tests/browser/Dockerfile
 expect "false false true" tests/caddy/mtls/admin.caddy
 expect "false false true" tests/compose/proxy-traefik.yml
 expect "false false true" tests/compose/fxa.yml
+expect "false false true" tests/mock_idp.mjs
 # no job: docs, other workflows' tests
 expect "${NONE}" README.md
 expect "${NONE}" config/quadlet/README.md

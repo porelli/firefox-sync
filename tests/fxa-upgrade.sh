@@ -358,6 +358,8 @@ check "${new_levels}" "$(target_levels "${NEW}" "${NEW_ARCH}")" "the patch level
 check "$(fxa_sql "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'ffs' AND ROUTINE_DEFINITION LIKE '%missing from the accounts database%'")" 0 \
   "no account procedure of the admin UI replaced by a stand-in after the migrations"
 check "$(fxa_sql "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_name = 'ffs_signup_policy'")" 1 "the sign-up policy trigger after the migrations"
+check "$(fxa_sql "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = 'fxa' AND event_object_table = 'linkedAccounts' AND trigger_name IN ('ffs_link_guard', 'ffs_link_guard_update')")" 2 \
+  "the link guard's two triggers after the migrations (FXA_SSO_LINK_EXISTING=refuse)"
 if [ -n "${MARIADB_TO}" ]; then
   new_db_version=$(fxa_sql "SELECT VERSION()")
   echo "accounts database: ${old_db_version} -> ${new_db_version}"
