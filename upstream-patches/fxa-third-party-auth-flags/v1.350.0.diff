@@ -1,33 +1,53 @@
 diff --git a/packages/fxa-content-server/server/lib/configuration.js b/packages/fxa-content-server/server/lib/configuration.js
-index 578eaff99b..2d56d009df 100644
+index 578eaff99b..f6cdeba3ab 100644
 --- a/packages/fxa-content-server/server/lib/configuration.js
 +++ b/packages/fxa-content-server/server/lib/configuration.js
-@@ -361,7 +361,8 @@ const conf = (module.exports = convict({
+@@ -38,6 +38,19 @@ convict.addFormats(require('convict-format-with-moment'));
+ convict.addFormats(require('convict-format-with-validator'));
+ convict.addFormats(require('@fxa/shared/url-allow-list').format);
+ 
++// A lenient on/off switch: '', '0', 'false', 'no' and 'off' (any case) turn
++// it off, any other value turns it on. Convict's Boolean only treats 'false'
++// as off.
++convict.addFormat({
++  name: 'switch',
++  validate: (val) => {
++    if (typeof val !== 'boolean') {
++      throw new Error('must be a boolean');
++    }
++  },
++  coerce: (val) => !/^(|0|false|no|off)$/i.test(String(val).trim()),
++});
++
+ const conf = (module.exports = convict({
+   allowed_metrics_flow_cors_origins: {
+     default: [null],
+@@ -361,7 +374,8 @@ const conf = (module.exports = convict({
      enabled: {
        default: true,
        env: 'GOOGLE_AUTH_ENABLED',
 -      format: String,
-+      format: Boolean,
-+      doc: 'Show the "Continue with Google" button and allow its form action in the CSP',
++      format: 'switch',
++      doc: 'Show the "Continue with Google" button and allow its form action in the CSP. Off when empty, 0, false, no or off (any case), any other value is on',
      },
      clientId: {
        default:
-@@ -387,7 +388,8 @@ const conf = (module.exports = convict({
+@@ -387,7 +401,8 @@ const conf = (module.exports = convict({
      enabled: {
        default: true,
        env: 'APPLE_AUTH_ENABLED',
 -      format: String,
-+      format: Boolean,
-+      doc: 'Show the "Continue with Apple" button and allow its form action in the CSP',
++      format: 'switch',
++      doc: 'Show the "Continue with Apple" button and allow its form action in the CSP. Off when empty, 0, false, no or off (any case), any other value is on',
      },
      clientId: {
        default: 'com.mozilla.firefox.accounts.auth',
 diff --git a/packages/fxa-content-server/server/lib/configuration.test.js b/packages/fxa-content-server/server/lib/configuration.test.js
 new file mode 100644
-index 0000000000..5c4b966259
+index 0000000000..edbdad8245
 --- /dev/null
 +++ b/packages/fxa-content-server/server/lib/configuration.test.js
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,112 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -35,51 +55,113 @@ index 0000000000..5c4b966259
 +'use strict';
 +
 +const assert = require('node:assert');
++const fs = require('node:fs');
++const os = require('node:os');
++const path = require('node:path');
 +
-+// The configuration reads the environment when it is first required, so each
-+// case loads a fresh copy with the given variables set.
++const PROVIDER_ENV = ['GOOGLE_AUTH_ENABLED', 'APPLE_AUTH_ENABLED'];
++const GOOGLE_AUTH = 'https://accounts.google.com';
++const APPLE_AUTH = 'https://appleid.apple.com';
++
++// The configuration reads the environment and the config files when it is
++// first required, so each case loads a fresh copy with only the given provider
++// variables set and an empty config file (not a developer's local.json). The
++// copy other test files share is put back afterwards.
 +function loadWithEnv(env) {
-+  const saved = {};
-+  for (const [key, value] of Object.entries(env)) {
-+    saved[key] = process.env[key];
-+    process.env[key] = value;
++  const emptyConfig = path.join(
++    fs.mkdtempSync(path.join(os.tmpdir(), 'fxa-content-config-')),
++    'empty.json'
++  );
++  fs.writeFileSync(emptyConfig, '{}');
++  const vars = { ...env, CONFIG_FILES: emptyConfig };
++  for (const key of PROVIDER_ENV) {
++    if (!(key in vars)) {
++      vars[key] = undefined;
++    }
++  }
++
++  const savedEnv = {};
++  for (const [key, value] of Object.entries(vars)) {
++    savedEnv[key] = process.env[key];
++    if (value === undefined) {
++      delete process.env[key];
++    } else {
++      process.env[key] = value;
++    }
 +  }
 +  const modulePath = require.resolve('./configuration');
++  const savedModule = require.cache[modulePath];
 +  delete require.cache[modulePath];
 +  try {
 +    return require('./configuration');
 +  } finally {
-+    delete require.cache[modulePath];
-+    for (const [key, value] of Object.entries(saved)) {
++    if (savedModule) {
++      require.cache[modulePath] = savedModule;
++    } else {
++      delete require.cache[modulePath];
++    }
++    for (const [key, value] of Object.entries(savedEnv)) {
 +      if (value === undefined) {
 +        delete process.env[key];
 +      } else {
 +        process.env[key] = value;
 +      }
 +    }
++    fs.rmSync(path.dirname(emptyConfig), { recursive: true, force: true });
 +  }
++}
++
++function formAction(config) {
++  return require('./csp/blocking')(config).directives.formAction;
 +}
 +
 +describe('configuration', () => {
 +  describe('third-party auth providers', () => {
-+    it('enables Google and Apple by default', () => {
++    it('enables Google and Apple by default, and allows both in the CSP form-action', () => {
 +      const config = loadWithEnv({});
 +      assert.strictEqual(config.get('googleAuthConfig.enabled'), true);
 +      assert.strictEqual(config.get('appleAuthConfig.enabled'), true);
++      assert.ok(formAction(config).includes(GOOGLE_AUTH));
++      assert.ok(formAction(config).includes(APPLE_AUTH));
 +    });
 +
-+    it('reads GOOGLE_AUTH_ENABLED and APPLE_AUTH_ENABLED as booleans', () => {
-+      const config = loadWithEnv({
-+        GOOGLE_AUTH_ENABLED: 'false',
-+        APPLE_AUTH_ENABLED: 'false',
++    for (const value of ['false', 'FALSE', '', '0', 'no', 'off', 'Off']) {
++      it(`turns both off with ${JSON.stringify(
++        value
++      )}, and leaves them out of the CSP form-action`, () => {
++        const config = loadWithEnv({
++          GOOGLE_AUTH_ENABLED: value,
++          APPLE_AUTH_ENABLED: value,
++        });
++        assert.strictEqual(config.get('googleAuthConfig.enabled'), false);
++        assert.strictEqual(config.get('appleAuthConfig.enabled'), false);
++        assert.ok(!formAction(config).includes(GOOGLE_AUTH));
++        assert.ok(!formAction(config).includes(APPLE_AUTH));
 +      });
-+      assert.strictEqual(config.get('googleAuthConfig.enabled'), false);
++    }
++
++    for (const value of ['true', 'TRUE', '1', 'yes', 'on']) {
++      it(`keeps both on with ${JSON.stringify(value)}`, () => {
++        const config = loadWithEnv({
++          GOOGLE_AUTH_ENABLED: value,
++          APPLE_AUTH_ENABLED: value,
++        });
++        assert.strictEqual(config.get('googleAuthConfig.enabled'), true);
++        assert.strictEqual(config.get('appleAuthConfig.enabled'), true);
++      });
++    }
++
++    it('turns each provider off on its own', () => {
++      const config = loadWithEnv({ APPLE_AUTH_ENABLED: 'false' });
++      assert.strictEqual(config.get('googleAuthConfig.enabled'), true);
 +      assert.strictEqual(config.get('appleAuthConfig.enabled'), false);
++      assert.ok(formAction(config).includes(GOOGLE_AUTH));
++      assert.ok(!formAction(config).includes(APPLE_AUTH));
 +    });
 +  });
 +});
 diff --git a/packages/fxa-settings/src/components/AlternativeAuthOptions/index.test.tsx b/packages/fxa-settings/src/components/AlternativeAuthOptions/index.test.tsx
-index d83b3c373b..05036f044d 100644
+index d83b3c373b..184373b1d9 100644
 --- a/packages/fxa-settings/src/components/AlternativeAuthOptions/index.test.tsx
 +++ b/packages/fxa-settings/src/components/AlternativeAuthOptions/index.test.tsx
 @@ -6,6 +6,7 @@ import { screen } from '@testing-library/react';
@@ -90,7 +172,7 @@ index d83b3c373b..05036f044d 100644
  
  const mockGleanIsDone = jest.fn().mockResolvedValue(undefined);
  
-@@ -78,6 +79,39 @@ describe('AlternativeAuthOptions', () => {
+@@ -78,6 +79,56 @@ describe('AlternativeAuthOptions', () => {
      );
    });
  
@@ -124,14 +206,41 @@ index d83b3c373b..05036f044d 100644
 +      expect(
 +        screen.queryByLabelText('Continue with Google')
 +      ).not.toBeInTheDocument();
++      expect(
++        screen.queryByLabelText('Continue with Apple')
++      ).not.toBeInTheDocument();
++    });
++
++    it('renders the separator and the other button when one provider is enabled', async () => {
++      const { appleAuthConfig } = getDefault();
++      renderWithLocalizationProvider(
++        <Subject
++          config={{ appleAuthConfig: { ...appleAuthConfig, enabled: false } }}
++        />
++      );
++      expect(screen.getByText('or')).toBeInTheDocument();
++      await screen.findByLabelText('Continue with Google');
++      expect(
++        screen.queryByLabelText('Continue with Apple')
++      ).not.toBeInTheDocument();
 +    });
 +  });
 +
    describe('passkey button rendering', () => {
      it('does not render the passkey button when showPasskeySignin is false', () => {
        renderWithLocalizationProvider(<Subject showPasskeySignin={false} />);
+@@ -236,6 +287,9 @@ describe('AlternativeAuthOptions', () => {
+       expect(
+         screen.queryByLabelText('Continue with Google')
+       ).not.toBeInTheDocument();
++      expect(
++        screen.queryByLabelText('Continue with Apple')
++      ).not.toBeInTheDocument();
+     });
+   });
+ });
 diff --git a/packages/fxa-settings/src/components/AlternativeAuthOptions/index.tsx b/packages/fxa-settings/src/components/AlternativeAuthOptions/index.tsx
-index c53d250b08..959f71aa9f 100644
+index c53d250b08..181fa12a6c 100644
 --- a/packages/fxa-settings/src/components/AlternativeAuthOptions/index.tsx
 +++ b/packages/fxa-settings/src/components/AlternativeAuthOptions/index.tsx
 @@ -7,6 +7,7 @@ import { FtlMsg } from 'fxa-react/lib/utils';
@@ -142,7 +251,7 @@ index c53d250b08..959f71aa9f 100644
  
  export interface PasskeySignInBinding {
    isLoading?: boolean;
-@@ -40,8 +41,11 @@ const AlternativeAuthOptions = ({
+@@ -40,8 +41,12 @@ const AlternativeAuthOptions = ({
    onContinueWithGoogle,
    onContinueWithApple,
  }: AlternativeAuthOptionsProps) => {
@@ -150,12 +259,13 @@ index c53d250b08..959f71aa9f 100644
    const renderPasskey = showPasskeySignin && !!passkeySignIn;
 -  const hasContent = renderPasskey || showThirdPartyAuth;
 +  const renderThirdPartyAuth =
-+    showThirdPartyAuth && (googleAuthConfig.enabled || appleAuthConfig.enabled);
++    showThirdPartyAuth &&
++    (!!googleAuthConfig.enabled || !!appleAuthConfig.enabled);
 +  const hasContent = renderPasskey || renderThirdPartyAuth;
  
    if (!hasContent) {
      return null;
-@@ -75,7 +79,7 @@ const AlternativeAuthOptions = ({
+@@ -75,7 +80,7 @@ const AlternativeAuthOptions = ({
              onClick={passkeySignIn.onClick}
            />
          )}
@@ -187,7 +297,7 @@ index 88e83133e5..3d435b11d8 100644
        <AlternativeAuthOptions {...props} />
      </MemoryRouter>
 diff --git a/packages/fxa-settings/src/components/ThirdPartyAuth/index.test.tsx b/packages/fxa-settings/src/components/ThirdPartyAuth/index.test.tsx
-index c15a3e8451..9f201d1c1d 100644
+index c15a3e8451..0142b96bfa 100644
 --- a/packages/fxa-settings/src/components/ThirdPartyAuth/index.test.tsx
 +++ b/packages/fxa-settings/src/components/ThirdPartyAuth/index.test.tsx
 @@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
@@ -198,7 +308,7 @@ index c15a3e8451..9f201d1c1d 100644
  
  const mockStartGoogleAuthFromIndex = jest.fn();
  const mockStartAppleAuthFromIndex = jest.fn();
-@@ -200,6 +201,43 @@ describe('ThirdPartyAuthComponent', () => {
+@@ -200,6 +201,61 @@ describe('ThirdPartyAuthComponent', () => {
      expect(chevrons).toHaveLength(2);
    });
  
@@ -237,13 +347,31 @@ index c15a3e8451..9f201d1c1d 100644
 +
 +      expect(screen.queryByRole('button')).not.toBeInTheDocument();
 +    });
++
++    it('renders nothing for a flag that is 0 rather than false', () => {
++      const { container } = renderWith({
++        config: {
++          googleAuthConfig: {
++            ...googleAuthConfig,
++            enabled: 0 as unknown as boolean,
++          },
++          appleAuthConfig: {
++            ...appleAuthConfig,
++            enabled: 0 as unknown as boolean,
++          },
++        },
++      });
++
++      expect(screen.queryByRole('button')).not.toBeInTheDocument();
++      expect(container).not.toHaveTextContent('0');
++    });
 +  });
 +
    describe('emits metrics', () => {
      it('emits glean metrics startGoogleAuthFromIndex', async () => {
        renderWith({
 diff --git a/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx b/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx
-index 83fc82db4f..a205988436 100644
+index 83fc82db4f..a2beb9e45f 100644
 --- a/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx
 +++ b/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx
 @@ -28,6 +28,7 @@ export type ThirdPartyAuthProps = {
@@ -292,7 +420,7 @@ index 83fc82db4f..a205988436 100644
 -          onSubmit: onContinueWithApple,
 -        }}
 -      />
-+      {googleAuthConfig.enabled && (
++      {!!googleAuthConfig.enabled && (
 +        <ThirdPartySignInButton
 +          {...{
 +            party: 'google',
@@ -308,7 +436,7 @@ index 83fc82db4f..a205988436 100644
 +          }}
 +        />
 +      )}
-+      {appleAuthConfig.enabled && (
++      {!!appleAuthConfig.enabled && (
 +        <ThirdPartySignInButton
 +          {...{
 +            party: 'apple',
