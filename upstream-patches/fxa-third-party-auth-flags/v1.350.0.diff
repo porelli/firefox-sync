@@ -44,10 +44,10 @@ index 578eaff99b..f6cdeba3ab 100644
        default: 'com.mozilla.firefox.accounts.auth',
 diff --git a/packages/fxa-content-server/server/lib/configuration.test.js b/packages/fxa-content-server/server/lib/configuration.test.js
 new file mode 100644
-index 0000000000..edbdad8245
+index 0000000000..12b95b3e1b
 --- /dev/null
 +++ b/packages/fxa-content-server/server/lib/configuration.test.js
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,124 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -141,22 +141,34 @@ index 0000000000..edbdad8245
 +    }
 +
 +    for (const value of ['true', 'TRUE', '1', 'yes', 'on']) {
-+      it(`keeps both on with ${JSON.stringify(value)}`, () => {
++      it(`keeps both on with ${JSON.stringify(
++        value
++      )}, and allows both in the CSP form-action`, () => {
 +        const config = loadWithEnv({
 +          GOOGLE_AUTH_ENABLED: value,
 +          APPLE_AUTH_ENABLED: value,
 +        });
 +        assert.strictEqual(config.get('googleAuthConfig.enabled'), true);
 +        assert.strictEqual(config.get('appleAuthConfig.enabled'), true);
++        assert.ok(formAction(config).includes(GOOGLE_AUTH));
++        assert.ok(formAction(config).includes(APPLE_AUTH));
 +      });
 +    }
 +
-+    it('turns each provider off on its own', () => {
++    it('turns Apple off on its own', () => {
 +      const config = loadWithEnv({ APPLE_AUTH_ENABLED: 'false' });
 +      assert.strictEqual(config.get('googleAuthConfig.enabled'), true);
 +      assert.strictEqual(config.get('appleAuthConfig.enabled'), false);
 +      assert.ok(formAction(config).includes(GOOGLE_AUTH));
 +      assert.ok(!formAction(config).includes(APPLE_AUTH));
++    });
++
++    it('turns Google off on its own', () => {
++      const config = loadWithEnv({ GOOGLE_AUTH_ENABLED: 'false' });
++      assert.strictEqual(config.get('googleAuthConfig.enabled'), false);
++      assert.strictEqual(config.get('appleAuthConfig.enabled'), true);
++      assert.ok(!formAction(config).includes(GOOGLE_AUTH));
++      assert.ok(formAction(config).includes(APPLE_AUTH));
 +    });
 +  });
 +});
