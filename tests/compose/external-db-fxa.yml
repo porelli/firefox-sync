@@ -11,6 +11,9 @@ services:
     networks: [default, extdb]
   fxa-auth:
     networks: [default, extdb]
+  # (tests/compose/fxa.yml: the dev auth server of the link guard's checks)
+  fxa-auth-sso:
+    networks: [default, extdb]
   fxa-profile:
     networks: [default, extdb]
   # (also in external-db.yml: with Sync on the server too)
