@@ -447,6 +447,8 @@ services:
       FXA_PAIRING_URL: ${FXA_PAIRING_URL:-}
       # the security history of the accounts, as fxa-auth records it
       FXA_ACCOUNT_EVENTS: ${FXA_ACCOUNT_EVENTS:-false}
+      # the link guard as fxa-policy installs it, checked against the accounts database
+      FXA_SSO_LINK_EXISTING: ${FXA_SSO_LINK_EXISTING:-}
       # accounts that did not confirm their email after this many hours are marked unconfirmed (empty: 72)
       ADMIN_UNCONFIRMED_HOURS: ${ADMIN_UNCONFIRMED_HOURS:-}
       # the accounts pages, allowed to read the refusals (CORS)

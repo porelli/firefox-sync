@@ -136,27 +136,48 @@ func setMaxAccounts(ctx context.Context, db *sql.DB, value string, replace bool)
 	return err
 }
 
-// The link guard (FXA_SSO_LINK_EXISTING, docs/accounts.md#linking-a-login-to-an-existing-account)
-// as the accounts database has it: both triggers (refuse), none (allow), or one only
+// The link guard (FXA_SSO_LINK_EXISTING, docs/accounts.md#linking-a-login-to-an-existing-account):
+// the setting the admin UI runs with (as fxa-policy's) against the triggers in the accounts database
 const (
-	linkGuardOn      = "refuse"
-	linkGuardOff     = "allow"
-	linkGuardPartial = "partial"
+	linkGuardOn      = "refuse"  // refuse, both triggers as fxa-policy makes them
+	linkGuardOff     = "allow"   // allow, no trigger
+	linkGuardMissing = "missing" // refuse, but one or both triggers gone or changed
+	linkGuardPending = "pending" // allow, but fxa-policy did not run since: the triggers still refuse
 )
 
-// LinkGuard: the state of the link guard, from fxa-policy's function ffs.link_guard_triggers
-func (f *FxaDB) LinkGuard(ctx context.Context) (string, error) {
+// LinkGuardTriggers: how many of the two triggers are there as fxa-policy makes them (fxa-policy's
+// function ffs.link_guard_triggers: their timing, event, body and DEFINER)
+func (f *FxaDB) LinkGuardTriggers(ctx context.Context) (int, error) {
 	var n int
 	if err := f.db.QueryRowContext(ctx, "SELECT ffs.link_guard_triggers()").Scan(&n); err != nil {
-		return "", err
+		return 0, err
 	}
-	switch n {
-	case 2:
-		return linkGuardOn, nil
-	case 0:
-		return linkGuardOff, nil
+	return n, nil
+}
+
+// linkGuardState: the link guard as setting (linkExistingRefuse or linkExistingAllow) and the
+// database (n triggers) have it
+func linkGuardState(setting string, n int) string {
+	switch {
+	case setting == linkExistingAllow && n == 0:
+		return linkGuardOff
+	case setting == linkExistingAllow:
+		return linkGuardPending
+	case n == 2:
+		return linkGuardOn
 	}
-	return linkGuardPartial, nil
+	return linkGuardMissing
+}
+
+// linkExistingSetting: FXA_SSO_LINK_EXISTING as fxa-policy reads it. An invalid value stops
+// fxa-policy (and so the accounts) before any change: refuse is what the admin UI then expects
+func linkExistingSetting(value string) string {
+	mode, err := parseLinkExisting(value)
+	if err != nil {
+		log.Printf("%v: the link guard is checked as refuse", err)
+		return linkExistingRefuse
+	}
+	return mode
 }
 
 func (f *FxaDB) Policy(ctx context.Context) (*SignupPolicy, error) {

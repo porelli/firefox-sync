@@ -460,7 +460,7 @@ fxa_admin_lint() {
   admin=$(admin_pod_of "${objs}" admin)
   want="FXA_OAUTH_SERVER_URL=http://${f}-fxa-auth:9000/v1|FXA_EMAIL_DOMAIN=api.example.test|FXA_DB_HOST=${f}-fxa-db|FXA_DB_PORT=3306"
   want+="|FXA_DB_PASSWORD=secret:FXA_ADMIN_DB_PASSWORD|FXA_MAX_ACCOUNTS=initial:unlimited|FXA_AUTH_UPSTREAM=http://${f}-fxa-auth:9000"
-  want+="|FXA_PAIRING_URL=wss://pairing.example.test|FXA_ACCOUNT_EVENTS=false|FXA_CONTENT_URL=https://accounts.example.test|FXA_AUTH_URL=https://api.example.test"
+  want+="|FXA_PAIRING_URL=wss://pairing.example.test|FXA_ACCOUNT_EVENTS=false|FXA_SSO_LINK_EXISTING=refuse|FXA_CONTENT_URL=https://accounts.example.test|FXA_AUTH_URL=https://api.example.test"
   want+="|FXA_PROFILE_URL=https://profile.example.test|FXA_DB=mysql|ADMIN_GATE_EXPORT_PORT=${f}-admin:8081|FXA_CLIENT_ADDRESS_DEPTH=2|FXA_ACCESS_TOKEN_LIFETIME=60 minutes"
   want+="|FXA_REDIS=${f}-fxa-redis:6379|FXA_REDIS_PASSWORD=secret:FXA_REDIS_PASSWORD|FXA_CONTENT_INTERNAL_URL=http://${f}-fxa-content:3030"
   want+="|FXA_PROFILE_INTERNAL_URL=http://${f}-fxa-profile:1111|FXA_PAIRING_INTERNAL_URL=http://${f}-fxa-pairing:8000"
@@ -471,6 +471,12 @@ fxa_admin_lint() {
     --set fxa.accountEvents=true --set fxa.clientAddressDepth=3 --set-string fxa.accessTokenLifetime='30 minutes')" admin)" admin '^(FXA_(DB|MAX|PAIRING|ACCOUNT_EVENTS|CLIENT|ACCESS)_?)')
   [[ "${out}" == "FXA_DB_HOST=${f}-fxa-db|FXA_DB_PORT=3306|FXA_DB_PASSWORD=secret:FXA_ADMIN_DB_PASSWORD|FXA_MAX_ACCOUNTS=5|FXA_PAIRING_URL=|FXA_ACCOUNT_EVENTS=true|FXA_DB=mariadb|FXA_CLIENT_ADDRESS_DEPTH=3|FXA_ACCESS_TOKEN_LIFETIME=30 minutes" ]] \
     || fail "the admin UI's env with other values of the accounts: ${out}"
+  # the link guard's setting, as the policy init container has it (null: refuse)
+  local sso
+  for sso in "fxa.sso.linkExisting=allow allow" "fxa.sso=null refuse"; do
+    out=$(admin_env_of "$(admin_pod_of "$(admin_objs test-release --set "${sso% *}")" admin)" admin '^FXA_SSO_')
+    [[ "${out}" == "FXA_SSO_LINK_EXISTING=${sso##* }" ]] || fail "--set ${sso% *}: the admin UI's ${out}"
+  done
   out=$(admin_env_of "$(admin_pod_of "$(helm template test-release "${CHART_DIR}" -f "${CHART_DIR}/ci/fxa-external-values.yaml" --set admin.enabled=true | manifests)" admin)" admin '^FXA_DB_(HOST|PORT)=')
   [[ "${out}" == "FXA_DB_HOST=fxadb.example.test|FXA_DB_PORT=3306" ]] || fail "the admin UI with your own accounts server: ${out}"
   # the gate's port on the Service and the container, the wait for auth (compose's depends_on fxa-policy)

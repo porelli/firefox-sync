@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -59,10 +60,22 @@ func TestLinkGuardSQL(t *testing.T) {
 	if len(errLinkRefused) > 128 || strings.ContainsAny(errLinkRefused, "'\\") {
 		t.Errorf("not a MESSAGE_TEXT: %q", errLinkRefused)
 	}
-	for _, want := range []string{"CREATE FUNCTION ffs.link_guard_triggers() RETURNS INT", "SQL SECURITY DEFINER", "TRIGGER_NAME IN ('ffs_link_guard', 'ffs_link_guard_update')"} {
+	// the function counts the triggers as fxa-policy makes them: name, timing, event, body (its
+	// quotes doubled), and the definer that made the function
+	for _, want := range []string{"CREATE FUNCTION ffs.link_guard_triggers() RETURNS INT", "SQL SECURITY DEFINER", "DEFINER = CURRENT_USER()",
+		"EVENT_OBJECT_TABLE = 'linkedAccounts'",
+		"(TRIGGER_NAME = 'ffs_link_guard' AND ACTION_TIMING = 'BEFORE' AND EVENT_MANIPULATION = 'INSERT' AND TRIM(ACTION_STATEMENT) = 'BEGIN\n",
+		"(TRIGGER_NAME = 'ffs_link_guard_update' AND ACTION_TIMING = 'BEFORE' AND EVENT_MANIPULATION = 'UPDATE' AND TRIM(ACTION_STATEMENT) = 'BEGIN\n",
+		"SIGNAL SQLSTATE ''45000'' SET MESSAGE_TEXT = ''" + errLinkRefused + "'';", "END IF;\n\tEND')"} {
 		if !strings.Contains(linkGuardFunctionCreate, want) {
 			t.Errorf("no %q in %s", want, linkGuardFunctionCreate)
 		}
+	}
+	if strings.Count(linkGuardFunctionCreate, "IF NEW.uid <> OLD.uid") != 1 || strings.Count(linkGuardFunctionCreate, "TRIGGER_NAME = ") != 2 {
+		t.Errorf("not both bodies: %s", linkGuardFunctionCreate)
+	}
+	if sqlText("it's") != "'it''s'" {
+		t.Error(sqlText("it's"))
 	}
 	if !strings.Contains(strings.Join(fxaAdminGrants, "\n"), "GRANT EXECUTE ON FUNCTION ffs.link_guard_triggers TO 'ffs_admin'@'%'") {
 		t.Error("ffs_admin cannot run ffs.link_guard_triggers")
@@ -121,51 +134,78 @@ func TestReplacedTrigger(t *testing.T) {
 	}
 }
 
-// the admin UI: the link guard's state from ffs.link_guard_triggers(), on the configuration page and,
-// when not refuse, in the attention list
+// the admin UI: the link guard's state from FXA_SSO_LINK_EXISTING (as fxa-policy's) and
+// ffs.link_guard_triggers(), on the configuration page and, when not refuse, in the attention list
 func TestLinkGuardShown(t *testing.T) {
-	for n, want := range map[int64]string{2: linkGuardOn, 0: linkGuardOff, 1: linkGuardPartial} {
-		n := n
+	for _, c := range []struct {
+		setting string
+		n       int64
+		want    string
+	}{
+		{linkExistingRefuse, 2, linkGuardOn}, {linkExistingRefuse, 1, linkGuardMissing}, {linkExistingRefuse, 0, linkGuardMissing},
+		{linkExistingAllow, 0, linkGuardOff}, {linkExistingAllow, 2, linkGuardPending}, {linkExistingAllow, 1, linkGuardPending},
+	} {
+		n := c.n
 		f := &fakeFxa{linkTriggers: &n}
-		guard, err := f.db("").LinkGuard(t.Context())
-		if err != nil || guard != want {
-			t.Errorf("%d triggers: %q, %v", n, guard, err)
+		got, err := f.db("").LinkGuardTriggers(t.Context())
+		if err != nil || got != int(n) {
+			t.Fatalf("%d triggers: %d, %v", n, got, err)
 		}
-		list := needsAttention(attentionInput{fxa: true, linkGuard: guard, pruneLastRan: time.Now()})
+		state := linkGuardState(c.setting, got)
+		if state != c.want {
+			t.Errorf("%s with %d triggers: %q, not %q", c.setting, n, state, c.want)
+		}
+		list := needsAttention(attentionInput{fxa: true, linkGuard: state, linkGuardTriggers: got, pruneLastRan: time.Now()})
 		var texts []string
 		for _, a := range list {
 			texts = append(texts, a.Text)
 		}
 		joined := strings.Join(texts, "\n")
-		switch want {
+		switch c.want {
 		case linkGuardOn:
 			if strings.Contains(joined, "link") {
 				t.Errorf("refuse: %q", joined)
 			}
 		case linkGuardOff:
-			if !strings.Contains(joined, "(FXA_SSO_LINK_EXISTING=allow)") || list[0].Href != "/config#accounts" {
+			if !strings.Contains(joined, "(FXA_SSO_LINK_EXISTING=allow)") || list[0].Href != "/config#accounts" || strings.Contains(joined, "missing") {
 				t.Errorf("allow: %v", list)
 			}
-		case linkGuardPartial:
-			if !strings.Contains(joined, "incomplete") || !strings.Contains(joined, "docker compose run --rm fxa-policy") {
-				t.Errorf("partial: %q", joined)
+		case linkGuardMissing:
+			want := fmt.Sprintf("Link guard missing: FXA_SSO_LINK_EXISTING=refuse, but %d of its 2 triggers", n)
+			if !strings.Contains(joined, want) || !strings.Contains(joined, "run fxa-policy again (docker compose run --rm fxa-policy") ||
+				strings.Contains(joined, "=allow") || list[0].Href != "/config#accounts" {
+				t.Errorf("refuse with %d triggers: %q", n, joined)
+			}
+		case linkGuardPending:
+			if !strings.Contains(joined, "FXA_SSO_LINK_EXISTING=allow is not applied yet") || !strings.Contains(joined, "run fxa-policy again") {
+				t.Errorf("allow with %d triggers: %q", n, joined)
 			}
 		}
+		// the configuration page
+		page := configPage(t, true, func(a *App, f *fakeFxa) { a.linkExisting, f.linkTriggers = c.setting, &n })
+		value := map[string]string{linkGuardOn: "refuse: never linked to an account that has a password",
+			linkGuardOff: "allow: linked to the account of the email", linkGuardPending: "allow, not applied yet",
+			linkGuardMissing: fmt.Sprintf("link guard missing (refuse, %d of its 2 triggers there): run fxa-policy again", n)}[c.want]
+		if !strings.Contains(page, "Third-party sign-in") || !strings.Contains(page, value) {
+			t.Errorf("%s with %d triggers: no %q on the configuration page", c.setting, n, value)
+		}
 	}
+	// Kubernetes: the chart's value, the pod restarted (no fxa-policy, its init container)
 	k := deployment{kind: "kubernetes", prefix: "ffs", release: "ffs"}
-	if v := linkGuardValue(linkGuardPartial, k); !strings.Contains(v, "rollout restart deployment/ffs-fxa-auth") {
+	if v := linkGuardValue(linkGuardMissing, 0, k); !strings.Contains(v, "restart the auth pod, its init container installs it again (") ||
+		!strings.Contains(v, "rollout restart deployment/ffs-fxa-auth") || strings.Contains(v, "fxa-policy") {
 		t.Errorf("kubernetes: %q", v)
 	}
-	list := needsAttention(attentionInput{fxa: true, linkGuard: linkGuardOff, deployment: k, pruneLastRan: time.Now()})
-	if len(list) == 0 || !strings.Contains(list[0].Text, "(fxa.sso.linkExisting=allow)") {
-		t.Errorf("kubernetes allow: %v", list)
+	for state, want := range map[string]string{linkGuardOff: "(fxa.sso.linkExisting=allow)", linkGuardMissing: "fxa.sso.linkExisting=refuse, but 0 of"} {
+		list := needsAttention(attentionInput{fxa: true, linkGuard: state, deployment: k, pruneLastRan: time.Now()})
+		if len(list) == 0 || !strings.Contains(list[0].Text, want) || strings.Contains(list[0].Text, "fxa-policy") {
+			t.Errorf("kubernetes %s: %v", state, list)
+		}
 	}
-	// the configuration page, as the database has it
-	for n, want := range map[int64]string{2: "refuse: never linked to an account that has a password", 0: "allow: linked to the account of the email"} {
-		n := n
-		page := configPage(t, true, func(_ *App, f *fakeFxa) { f.linkTriggers = &n })
-		if !strings.Contains(page, "Third-party sign-in") || !strings.Contains(page, want) {
-			t.Errorf("%d triggers: no %q on the configuration page", n, want)
+	// the setting: as fxa-policy reads it, an invalid one checked as refuse
+	for value, want := range map[string]string{"": linkExistingRefuse, " Allow ": linkExistingAllow, "refuse": linkExistingRefuse, "sometimes": linkExistingRefuse} {
+		if got := linkExistingSetting(value); got != want {
+			t.Errorf("FXA_SSO_LINK_EXISTING=%q: %q", value, got)
 		}
 	}
 }

@@ -138,6 +138,14 @@ func (d deployment) startPolicy() string {
 	return "docker compose run --rm fxa-policy (or systemctl --user restart firefox-sync-fxa-policy.service)"
 }
 
+// policyAgain: how to have fxa-policy install the accounts database's policy again, now
+func (d deployment) policyAgain() string {
+	if d.Kubernetes() != nil {
+		return "restart the auth pod, its init container installs it again (" + d.RestartFxa() + ")"
+	}
+	return "run fxa-policy again (" + d.startPolicy() + ")"
+}
+
 // name: what the configuration page says it runs with
 func (d deployment) name() string {
 	switch d.kind {

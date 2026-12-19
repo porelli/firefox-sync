@@ -104,6 +104,8 @@ Environment="FXA_AUTH_URL=%FXA_AUTH_URL%"
 Environment="FXA_PROFILE_URL=%FXA_PROFILE_URL%"
 # the security history of the accounts, as firefox-sync-fxa-auth records it
 Environment="FXA_ACCOUNT_EVENTS=%FXA_ACCOUNT_EVENTS%"
+# the link guard as firefox-sync-fxa-policy installs it, checked against the accounts database
+Environment="FXA_SSO_LINK_EXISTING=%FXA_SSO_LINK_EXISTING%"
 # the configuration page: the accounts database, the gate's port, what fxa-auth runs with
 Environment="FXA_DB=%FXA_DB%"
 Environment="ADMIN_GATE_EXPORT_PORT=%ADMIN_GATE_EXPORT_PORT%"

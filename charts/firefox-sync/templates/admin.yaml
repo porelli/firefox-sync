@@ -342,6 +342,9 @@ spec:
             # the security history of the accounts, as auth records it
             - name: FXA_ACCOUNT_EVENTS
               value: {{ $f.accountEvents | toString | quote }}
+            # the link guard as the policy init container installs it, checked against the accounts database
+            - name: FXA_SSO_LINK_EXISTING
+              value: {{ (($f.sso | default dict).linkExisting) | default "refuse" | quote }}
             # the accounts pages, allowed to read the refusals (CORS)
             - name: FXA_CONTENT_URL
               value: {{ $f.contentUrl | quote }}

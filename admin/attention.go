@@ -59,6 +59,8 @@ type attentionInput struct {
 	external bool
 	// the link guard (FxaDB.LinkGuard), "" when not read
 	linkGuard string
+	// how many of its two triggers are there (FxaDB.LinkGuardTriggers)
+	linkGuardTriggers int
 }
 
 // nearMaxUsers: 90% of max users or more are taken, full too (0: no new account at all,
@@ -229,9 +231,12 @@ func needsAttention(in attentionInput) []attention {
 		case linkGuardOff:
 			add("/config#accounts", "Configuration", "Third-party logins are linked to the account of their email even when it has a password, without asking for it (%s=allow). Set refuse again once the logins you wanted are linked.",
 				in.deployment.valueName("FXA_SSO_LINK_EXISTING"))
-		case linkGuardPartial:
-			add("/config#accounts", "Configuration", "The link guard of the accounts database is incomplete (one of its two triggers on fxa.linkedAccounts): install it again, %s.",
-				in.deployment.startPolicy())
+		case linkGuardMissing:
+			add("/config#accounts", "Configuration", "Link guard missing: %s=refuse, but %d of its 2 triggers on fxa.linkedAccounts are there as they should be, so a third-party login may be linked to an account that has a password: %s.",
+				in.deployment.valueName("FXA_SSO_LINK_EXISTING"), in.linkGuardTriggers, in.deployment.policyAgain())
+		case linkGuardPending:
+			add("/config#accounts", "Configuration", "%s=allow is not applied yet (the link guard's triggers still refuse): %s.",
+				in.deployment.valueName("FXA_SSO_LINK_EXISTING"), in.deployment.policyAgain())
 		}
 		if last := in.pruneLastRan; last.IsZero() || in.now.Sub(last) > pruneLate {
 			add("/activity#maintenance", "Maintenance", "The accounts database was not pruned for 2 days (last: %s).", whenIn(last, adminZone))

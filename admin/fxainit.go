@@ -697,12 +697,36 @@ var linkGuardUpdate = `CREATE TRIGGER ` + linkGuardUpdateTrigger + ` BEFORE UPDA
 
 // linkGuardFunctionCreate: the two triggers as the admin UI sees them (it has no TRIGGER grant,
 // which information_schema.TRIGGERS asks for): a function, run as its definer. Not a view: MySQL
-// filters information_schema in a DEFINER view by the invoker's privileges (none for ffs_admin)
+// filters information_schema in a DEFINER view by the invoker's privileges (none for ffs_admin).
+// It counts each trigger as unchangedTrigger compares it: timing, event, table, body, and DEFINER
+// the user that made the function (fxa-policy's, CURRENT_USER() in a DEFINER function). A trigger
+// of that name with another body is not counted
 var linkGuardFunctionCreate = `CREATE FUNCTION ` + linkGuardFunction + `() RETURNS INT
 	READS SQL DATA
 	SQL SECURITY DEFINER
 	RETURN (SELECT COUNT(*) FROM information_schema.TRIGGERS
-		WHERE TRIGGER_SCHEMA = 'fxa' AND EVENT_OBJECT_TABLE = 'linkedAccounts' AND TRIGGER_NAME IN ('ffs_link_guard', 'ffs_link_guard_update'))`
+		WHERE TRIGGER_SCHEMA = 'fxa' AND EVENT_OBJECT_SCHEMA = 'fxa' AND EVENT_OBJECT_TABLE = 'linkedAccounts' AND DEFINER = CURRENT_USER()
+			AND (` + linkGuardMatch(linkGuardCreate) + `
+			OR ` + linkGuardMatch(linkGuardUpdate) + `))`
+
+// linkGuardMatch: the condition on information_schema.TRIGGERS of the trigger create makes
+func linkGuardMatch(create string) string {
+	t, ok := replacedTrigger([]string{"DROP TRIGGER IF EXISTS " + strings.Fields(create)[2], create}, 0)
+	if !ok {
+		panic("not a trigger of fxa-policy: " + create)
+	}
+	return "(TRIGGER_NAME = " + sqlText(t.name) + " AND ACTION_TIMING = " + sqlText(t.timing) + " AND EVENT_MANIPULATION = " + sqlText(t.event) +
+		" AND TRIM(ACTION_STATEMENT) = " + sqlText(t.body) + ")"
+}
+
+// sqlText: s as a string literal of MySQL and MariaDB, with or without NO_BACKSLASH_ESCAPES (s has
+// no backslash: the triggers' bodies)
+func sqlText(s string) string {
+	if strings.Contains(s, `\`) {
+		panic("a backslash in " + s)
+	}
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
 
 // parseLinkExisting: FXA_SSO_LINK_EXISTING, refuse when empty
 func parseLinkExisting(value string) (string, error) {

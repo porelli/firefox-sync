@@ -157,6 +157,8 @@ type App struct {
 	unconfirmedDays, signupBurst int
 	// FXA_ACCOUNT_EVENTS: the accounts service records the security history (securityevents.go)
 	accountEvents bool
+	// FXA_SSO_LINK_EXISTING as fxa-policy runs with it: linkExistingRefuse or linkExistingAllow
+	linkExisting string
 	// second passes on the storage of deleted accounts (lifecycle.go)
 	passes passes
 
@@ -252,7 +254,7 @@ func serve(ctx context.Context) error {
 		gateProbe: randomToken(), syncDomain: strings.TrimSuffix(env("SYNCSTORAGE_DOMAIN", ""), "/"),
 		emailDomain: strings.ToLower(env("FXA_EMAIL_DOMAIN", "")), pairingURL: env("FXA_PAIRING_URL", ""),
 		autoPurge: autoPurge, unconfirmedDays: unconfirmedDays, signupBurst: signupBurst,
-		accountEvents: fxaDB != nil && accountEventsOn(eventsSetting, eventsSet)}
+		accountEvents: fxaDB != nil && accountEventsOn(eventsSetting, eventsSet), linkExisting: linkExistingSetting(os.Getenv("FXA_SSO_LINK_EXISTING"))}
 	app.alerter = newAlerter(notifyTargets)
 	if names := app.alerter.NotifyNames(); len(names) > 0 {
 		log.Printf("alerts also to %s (ADMIN_NOTIFY)", strings.Join(names, ", "))
@@ -772,8 +774,10 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, s *session) {
 			errs = append(errs, "Accounts pruning: "+err.Error())
 		}
 		data["PruneLastRan"], data["UnconfirmedDays"] = in.pruneLastRan, a.unconfirmedDays
-		if in.linkGuard, err = a.fxa.LinkGuard(ctx); err != nil {
+		if n, err := a.fxa.LinkGuardTriggers(ctx); err != nil {
 			errs = append(errs, "Third-party sign-in: "+err.Error())
+		} else {
+			in.linkGuard, in.linkGuardTriggers = linkGuardState(a.linkExisting, n), n
 		}
 	}
 	data["Attention"] = needsAttention(in)
