@@ -824,7 +824,7 @@ fxa_objects_lint() {
   want+=" FXA_URL=https://api.example.test FXA_OAUTH_URL=https://api.example.test FXA_PROFILE_URL=https://profile.example.test FXA_PROFILE_IMAGES_URL=https://profile.example.test/img"
   want+=" SYNC_TOKENSERVER_URL=https://sync.example.test PAIRING_SERVER_BASE_URI=wss://pairing.example.test SERVICES_WITH_EMAIL_VERIFICATION=32aaeb6f1c21316a,"
   want+=" FLOW_ID_KEY=secret:FXA_FLOW_ID_KEY FEATURE_FLAGS_REDIS_HOST=test-release-firefox-sync-fxa-redis REDIS_HOST=test-release-firefox-sync-fxa-redis"
-  want+=" REDIS_PASSWORD=secret:FXA_REDIS_PASSWORD GEODB_ENABLED=false GLEAN_SERVER_ENDPOINT=https://accounts.example.test"
+  want+=" REDIS_PASSWORD=secret:FXA_REDIS_PASSWORD GEODB_ENABLED=false GLEAN_SERVER_ENDPOINT=https://accounts.example.test GOOGLE_AUTH_ENABLED=false APPLE_AUTH_ENABLED=false"
   [[ "$(fxa_env "${content}" content | paste -sd' ' -)" == "${want}" ]] || fail "content's env: $(fxa_env "${content}" content | paste -sd' ' -)"
   local signin=(--set admin.fxaSignIn=true --set admin.allowed.users=@example.test --set admin.oidc.redirectUrl=https://admin.example.test/auth/callback)
   [[ "$(fxa_env "$(fxa_pod content --set fxa.pairing.enabled=false --set fxa.pairing.url= --set fxa.adminClientId=0123456789abcdef "${signin[@]}")" content | grep -E '^(PAIRING|SERVICES)' | paste -sd' ' -)" == \
