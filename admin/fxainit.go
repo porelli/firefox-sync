@@ -651,6 +651,56 @@ var externalOnlySQL = map[string]string{
 	END`,
 }
 
+// FXA_SSO_LINK_EXISTING (docs/accounts.md#third-party-sign-in): whether a third-party login (an
+// OpenID Connect provider, Google, Apple: any providerId) may be linked to an account that has a
+// password. FxA links one by the email it brings, without asking for the password: with refuse
+// (the default) the accounts database refuses that link (linkGuardCreate). allow: today's FxA
+const (
+	linkExistingRefuse = "refuse"
+	linkExistingAllow  = "allow"
+	linkGuardTrigger   = "fxa.ffs_link_guard"
+	// the auth server answers the SIGNAL with an unexpected error (500, errno 999): this text
+	// is in its log, the pages show none of it
+	errLinkRefused = "Third-party sign-in refused: the account has a password (FXA_SSO_LINK_EXISTING=refuse)"
+)
+
+// linkGuardCreate: fxa.linkedAccounts gets a row when a third-party login is linked, and only
+// then (FxA's createLinkedAccount). A new third-party login creates its account first, with
+// no password (verifierSetAt 0), then links it: that one passes, and so does an account still
+// without a password. An account whose password is set (verifierSetAt > 0) is refused, whatever
+// the provider. A refused link leaves the account as it was: FxA inserts nothing before it
+var linkGuardCreate = `CREATE TRIGGER ` + linkGuardTrigger + ` BEFORE INSERT ON fxa.linkedAccounts FOR EACH ROW
+	BEGIN
+		IF EXISTS (SELECT 1 FROM fxa.accounts WHERE uid = NEW.uid AND verifierSetAt > 0) THEN
+			SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '` + errLinkRefused + `';
+		END IF;
+	END`
+
+// parseLinkExisting: FXA_SSO_LINK_EXISTING, refuse when empty
+func parseLinkExisting(value string) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(value)); v {
+	case "", linkExistingRefuse:
+		return linkExistingRefuse, nil
+	case linkExistingAllow:
+		return v, nil
+	}
+	return "", fmt.Errorf("FXA_SSO_LINK_EXISTING=%q is not valid: refuse (the default: no third-party login linked to an account that has a password) or allow", value)
+}
+
+// linkGuardSQL: the trigger dropped at every start, and made again with refuse
+func linkGuardSQL(mode string) []string {
+	stmts := []string{"DROP TRIGGER IF EXISTS " + linkGuardTrigger}
+	if mode == linkExistingRefuse {
+		stmts = append(stmts, linkGuardCreate)
+	}
+	return stmts
+}
+
+// fxaStartSQL: what fxa-policy installs, as ADMIN_ACCESS_EXTERNAL and FXA_SSO_LINK_EXISTING say
+func fxaStartSQL(external bool, linkExisting string) []string {
+	return append(append([]string{}, fxaPolicySQLFor(external)...), linkGuardSQL(linkExisting)...)
+}
+
 // fxaPolicySQLFor: fxaPolicySQL as ADMIN_ACCESS_EXTERNAL says (externalPolicySQL, externalOnlySQL)
 func fxaPolicySQLFor(external bool) []string {
 	if !external {
@@ -892,13 +942,22 @@ func fxaInit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	linkExisting, err := parseLinkExisting(env("FXA_SSO_LINK_EXISTING", ""))
+	if err != nil {
+		return err
+	}
 	// information_schema lists only the routines this user may run: without EXECUTE on
 	// fxa.* (your own server, docs/reference/database-users.md#the-accounts) they look missing too
 	missing, err := missingProcedures(ctx, db)
 	if err != nil {
 		return err
 	}
-	stmts := fxaPolicySQLFor(external)
+	stmts := fxaStartSQL(external, linkExisting)
+	if linkExisting == linkExistingRefuse {
+		log.Printf("third-party sign-in: a login is never linked to an account that has a password (FXA_SSO_LINK_EXISTING=refuse)")
+	} else {
+		log.Printf("WARNING: third-party sign-in: a login is linked to the account of its email, password or not, without asking for it (FXA_SSO_LINK_EXISTING=allow)")
+	}
 	if external {
 		log.Printf("ADMIN_ACCESS_EXTERNAL: the admin UI's Enable refuses an email the sign-up policy refuses, its Delete leaves the sign-up allowlist alone")
 	}

@@ -1,0 +1,403 @@
+diff --git a/packages/fxa-content-server/server/lib/configuration.js b/packages/fxa-content-server/server/lib/configuration.js
+index 578eaff99b..2d56d009df 100644
+--- a/packages/fxa-content-server/server/lib/configuration.js
++++ b/packages/fxa-content-server/server/lib/configuration.js
+@@ -361,7 +361,8 @@ const conf = (module.exports = convict({
+     enabled: {
+       default: true,
+       env: 'GOOGLE_AUTH_ENABLED',
+-      format: String,
++      format: Boolean,
++      doc: 'Show the "Continue with Google" button and allow its form action in the CSP',
+     },
+     clientId: {
+       default:
+@@ -387,7 +388,8 @@ const conf = (module.exports = convict({
+     enabled: {
+       default: true,
+       env: 'APPLE_AUTH_ENABLED',
+-      format: String,
++      format: Boolean,
++      doc: 'Show the "Continue with Apple" button and allow its form action in the CSP',
+     },
+     clientId: {
+       default: 'com.mozilla.firefox.accounts.auth',
+diff --git a/packages/fxa-content-server/server/lib/configuration.test.js b/packages/fxa-content-server/server/lib/configuration.test.js
+new file mode 100644
+index 0000000000..5c4b966259
+--- /dev/null
++++ b/packages/fxa-content-server/server/lib/configuration.test.js
+@@ -0,0 +1,50 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++'use strict';
++
++const assert = require('node:assert');
++
++// The configuration reads the environment when it is first required, so each
++// case loads a fresh copy with the given variables set.
++function loadWithEnv(env) {
++  const saved = {};
++  for (const [key, value] of Object.entries(env)) {
++    saved[key] = process.env[key];
++    process.env[key] = value;
++  }
++  const modulePath = require.resolve('./configuration');
++  delete require.cache[modulePath];
++  try {
++    return require('./configuration');
++  } finally {
++    delete require.cache[modulePath];
++    for (const [key, value] of Object.entries(saved)) {
++      if (value === undefined) {
++        delete process.env[key];
++      } else {
++        process.env[key] = value;
++      }
++    }
++  }
++}
++
++describe('configuration', () => {
++  describe('third-party auth providers', () => {
++    it('enables Google and Apple by default', () => {
++      const config = loadWithEnv({});
++      assert.strictEqual(config.get('googleAuthConfig.enabled'), true);
++      assert.strictEqual(config.get('appleAuthConfig.enabled'), true);
++    });
++
++    it('reads GOOGLE_AUTH_ENABLED and APPLE_AUTH_ENABLED as booleans', () => {
++      const config = loadWithEnv({
++        GOOGLE_AUTH_ENABLED: 'false',
++        APPLE_AUTH_ENABLED: 'false',
++      });
++      assert.strictEqual(config.get('googleAuthConfig.enabled'), false);
++      assert.strictEqual(config.get('appleAuthConfig.enabled'), false);
++    });
++  });
++});
+diff --git a/packages/fxa-settings/src/components/AlternativeAuthOptions/index.test.tsx b/packages/fxa-settings/src/components/AlternativeAuthOptions/index.test.tsx
+index d83b3c373b..05036f044d 100644
+--- a/packages/fxa-settings/src/components/AlternativeAuthOptions/index.test.tsx
++++ b/packages/fxa-settings/src/components/AlternativeAuthOptions/index.test.tsx
+@@ -6,6 +6,7 @@ import { screen } from '@testing-library/react';
+ import userEvent from '@testing-library/user-event';
+ import { renderWithLocalizationProvider } from 'fxa-react/lib/test-utils/localizationProvider';
+ import { Subject } from './mocks';
++import { getDefault } from '../../lib/config';
+ 
+ const mockGleanIsDone = jest.fn().mockResolvedValue(undefined);
+ 
+@@ -78,6 +79,39 @@ describe('AlternativeAuthOptions', () => {
+     );
+   });
+ 
++  describe('third-party provider config', () => {
++    const noProviders = (() => {
++      const { googleAuthConfig, appleAuthConfig } = getDefault();
++      return {
++        googleAuthConfig: { ...googleAuthConfig, enabled: false },
++        appleAuthConfig: { ...appleAuthConfig, enabled: false },
++      };
++    })();
++
++    it('renders nothing, not even the separator, when no provider is enabled', () => {
++      const { container } = renderWithLocalizationProvider(
++        <Subject config={noProviders} />
++      );
++      expect(screen.queryByText('or')).not.toBeInTheDocument();
++      expect(container).toBeEmptyDOMElement();
++    });
++
++    it('still renders the passkey button when no provider is enabled', () => {
++      renderWithLocalizationProvider(
++        <Subject
++          config={noProviders}
++          showPasskeySignin
++          passkeySignIn={{ onClick: jest.fn() }}
++        />
++      );
++      screen.getByText('Sign in with passkey');
++      expect(screen.getByText('or')).toBeInTheDocument();
++      expect(
++        screen.queryByLabelText('Continue with Google')
++      ).not.toBeInTheDocument();
++    });
++  });
++
+   describe('passkey button rendering', () => {
+     it('does not render the passkey button when showPasskeySignin is false', () => {
+       renderWithLocalizationProvider(<Subject showPasskeySignin={false} />);
+diff --git a/packages/fxa-settings/src/components/AlternativeAuthOptions/index.tsx b/packages/fxa-settings/src/components/AlternativeAuthOptions/index.tsx
+index c53d250b08..959f71aa9f 100644
+--- a/packages/fxa-settings/src/components/AlternativeAuthOptions/index.tsx
++++ b/packages/fxa-settings/src/components/AlternativeAuthOptions/index.tsx
+@@ -7,6 +7,7 @@ import { FtlMsg } from 'fxa-react/lib/utils';
+ import { QueryParams } from '../..';
+ import ButtonPasskeySignin from '../ButtonPasskeySignin';
+ import ThirdPartyAuth from '../ThirdPartyAuth';
++import { useConfig } from '../../models';
+ 
+ export interface PasskeySignInBinding {
+   isLoading?: boolean;
+@@ -40,8 +41,11 @@ const AlternativeAuthOptions = ({
+   onContinueWithGoogle,
+   onContinueWithApple,
+ }: AlternativeAuthOptionsProps) => {
++  const { googleAuthConfig, appleAuthConfig } = useConfig();
+   const renderPasskey = showPasskeySignin && !!passkeySignIn;
+-  const hasContent = renderPasskey || showThirdPartyAuth;
++  const renderThirdPartyAuth =
++    showThirdPartyAuth && (googleAuthConfig.enabled || appleAuthConfig.enabled);
++  const hasContent = renderPasskey || renderThirdPartyAuth;
+ 
+   if (!hasContent) {
+     return null;
+@@ -75,7 +79,7 @@ const AlternativeAuthOptions = ({
+             onClick={passkeySignIn.onClick}
+           />
+         )}
+-        {showThirdPartyAuth && (
++        {renderThirdPartyAuth && (
+           <ThirdPartyAuth
+             {...{
+               viewName,
+diff --git a/packages/fxa-settings/src/components/AlternativeAuthOptions/mocks.tsx b/packages/fxa-settings/src/components/AlternativeAuthOptions/mocks.tsx
+index 88e83133e5..3d435b11d8 100644
+--- a/packages/fxa-settings/src/components/AlternativeAuthOptions/mocks.tsx
++++ b/packages/fxa-settings/src/components/AlternativeAuthOptions/mocks.tsx
+@@ -7,9 +7,15 @@ import AlternativeAuthOptions, { AlternativeAuthOptionsProps } from '.';
+ import Banner from '../Banner';
+ import { AppContext } from '../../models';
+ import { mockAppContext } from '../../models/mocks';
++import { Config, getDefault } from '../../lib/config';
+ 
+-export const Subject = (props: AlternativeAuthOptionsProps) => (
+-  <AppContext.Provider value={mockAppContext()}>
++export const Subject = ({
++  config,
++  ...props
++}: AlternativeAuthOptionsProps & { config?: Partial<Config> }) => (
++  <AppContext.Provider
++    value={mockAppContext({ config: { ...getDefault(), ...config } })}
++  >
+     <MemoryRouter>
+       <AlternativeAuthOptions {...props} />
+     </MemoryRouter>
+diff --git a/packages/fxa-settings/src/components/ThirdPartyAuth/index.test.tsx b/packages/fxa-settings/src/components/ThirdPartyAuth/index.test.tsx
+index c15a3e8451..9f201d1c1d 100644
+--- a/packages/fxa-settings/src/components/ThirdPartyAuth/index.test.tsx
++++ b/packages/fxa-settings/src/components/ThirdPartyAuth/index.test.tsx
+@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
+ import { renderWithLocalizationProvider } from 'fxa-react/lib/test-utils/localizationProvider';
+ import * as ReactUtils from 'fxa-react/lib/utils';
+ import { Subject } from './mocks';
++import { getDefault } from '../../lib/config';
+ 
+ const mockStartGoogleAuthFromIndex = jest.fn();
+ const mockStartAppleAuthFromIndex = jest.fn();
+@@ -200,6 +201,43 @@ describe('ThirdPartyAuthComponent', () => {
+     expect(chevrons).toHaveLength(2);
+   });
+ 
++  describe('provider config', () => {
++    const { googleAuthConfig, appleAuthConfig } = getDefault();
++
++    it('leaves out the Apple button when Apple is not enabled', async () => {
++      renderWith({
++        config: { appleAuthConfig: { ...appleAuthConfig, enabled: false } },
++      });
++
++      await screen.findByLabelText('Continue with Google');
++      expect(
++        screen.queryByLabelText('Continue with Apple')
++      ).not.toBeInTheDocument();
++    });
++
++    it('leaves out the Google button when Google is not enabled', async () => {
++      renderWith({
++        config: { googleAuthConfig: { ...googleAuthConfig, enabled: false } },
++      });
++
++      await screen.findByLabelText('Continue with Apple');
++      expect(
++        screen.queryByLabelText('Continue with Google')
++      ).not.toBeInTheDocument();
++    });
++
++    it('renders no button when neither provider is enabled', () => {
++      renderWith({
++        config: {
++          googleAuthConfig: { ...googleAuthConfig, enabled: false },
++          appleAuthConfig: { ...appleAuthConfig, enabled: false },
++        },
++      });
++
++      expect(screen.queryByRole('button')).not.toBeInTheDocument();
++    });
++  });
++
+   describe('emits metrics', () => {
+     it('emits glean metrics startGoogleAuthFromIndex', async () => {
+       renderWith({
+diff --git a/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx b/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx
+index 83fc82db4f..a205988436 100644
+--- a/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx
++++ b/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx
+@@ -28,6 +28,7 @@ export type ThirdPartyAuthProps = {
+  * ThirdPartyAuth component
+  * A React component that renders Google and Apple third-party authentication buttons.
+  * It handles user sign-in with the respective provider when the buttons are clicked.
++ * A provider's button is only rendered when its `enabled` config is true.
+  */
+ const ThirdPartyAuth = ({
+   onContinueWithGoogle,
+@@ -36,39 +37,43 @@ const ThirdPartyAuth = ({
+   flowQueryParams,
+   disabled = false,
+ }: ThirdPartyAuthProps) => {
+-  const config = useConfig();
++  const { googleAuthConfig, appleAuthConfig } = useConfig();
+ 
+   return (
+     <div className="flex flex-col gap-2.5">
+-      <ThirdPartySignInButton
+-        {...{
+-          party: 'google',
+-          ...config.googleAuthConfig,
+-          scope: 'openid email profile',
+-          responseType: 'code',
+-          accessType: 'offline',
+-          prompt: 'consent',
+-          viewName,
+-          flowQueryParams,
+-          disabled,
+-          onSubmit: onContinueWithGoogle,
+-        }}
+-      />
+-      <ThirdPartySignInButton
+-        {...{
+-          party: 'apple',
+-          ...config.appleAuthConfig,
+-          scope: 'email',
+-          responseType: 'code id_token',
+-          accessType: 'offline',
+-          prompt: 'consent',
+-          viewName,
+-          responseMode: 'form_post',
+-          flowQueryParams,
+-          disabled,
+-          onSubmit: onContinueWithApple,
+-        }}
+-      />
++      {googleAuthConfig.enabled && (
++        <ThirdPartySignInButton
++          {...{
++            party: 'google',
++            ...googleAuthConfig,
++            scope: 'openid email profile',
++            responseType: 'code',
++            accessType: 'offline',
++            prompt: 'consent',
++            viewName,
++            flowQueryParams,
++            disabled,
++            onSubmit: onContinueWithGoogle,
++          }}
++        />
++      )}
++      {appleAuthConfig.enabled && (
++        <ThirdPartySignInButton
++          {...{
++            party: 'apple',
++            ...appleAuthConfig,
++            scope: 'email',
++            responseType: 'code id_token',
++            accessType: 'offline',
++            prompt: 'consent',
++            viewName,
++            responseMode: 'form_post',
++            flowQueryParams,
++            disabled,
++            onSubmit: onContinueWithApple,
++          }}
++        />
++      )}
+     </div>
+   );
+ };
+diff --git a/packages/fxa-settings/src/components/ThirdPartyAuth/mocks.tsx b/packages/fxa-settings/src/components/ThirdPartyAuth/mocks.tsx
+index f3187779bf..373c14bf65 100644
+--- a/packages/fxa-settings/src/components/ThirdPartyAuth/mocks.tsx
++++ b/packages/fxa-settings/src/components/ThirdPartyAuth/mocks.tsx
+@@ -6,10 +6,16 @@ import ThirdPartyAuth, { ThirdPartyAuthProps } from '.';
+ import { AppContext } from '../../models';
+ import { mockAppContext } from '../../models/mocks';
+ import { MemoryRouter } from 'react-router';
++import { Config, getDefault } from '../../lib/config';
+ 
+-export const Subject = (props: ThirdPartyAuthProps) => {
++export const Subject = ({
++  config,
++  ...props
++}: ThirdPartyAuthProps & { config?: Partial<Config> }) => {
+   return (
+-    <AppContext.Provider value={mockAppContext()}>
++    <AppContext.Provider
++      value={mockAppContext({ config: { ...getDefault(), ...config } })}
++    >
+       <MemoryRouter>
+         <ThirdPartyAuth {...props} />
+       </MemoryRouter>
+diff --git a/packages/fxa-settings/src/lib/config.ts b/packages/fxa-settings/src/lib/config.ts
+index ea34c2cbba..4453e3fa21 100644
+--- a/packages/fxa-settings/src/lib/config.ts
++++ b/packages/fxa-settings/src/lib/config.ts
+@@ -209,13 +209,13 @@ export function getDefault() {
+     },
+     version: '',
+     googleAuthConfig: {
+-      enabled: false,
++      enabled: true,
+       clientId: '',
+       redirectUri: '',
+       authorizationEndpoint: '',
+     },
+     appleAuthConfig: {
+-      enabled: false,
++      enabled: true,
+       clientId: '',
+       redirectUri: '',
+       authorizationEndpoint: '',
+diff --git a/packages/fxa-settings/src/pages/Signin/components/SigninDecider/index.test.tsx b/packages/fxa-settings/src/pages/Signin/components/SigninDecider/index.test.tsx
+index d24608f68f..1c89851ab7 100644
+--- a/packages/fxa-settings/src/pages/Signin/components/SigninDecider/index.test.tsx
++++ b/packages/fxa-settings/src/pages/Signin/components/SigninDecider/index.test.tsx
+@@ -28,7 +28,11 @@ jest.mock('../../../../models', () => ({
+   ...jest.requireActual('../../../../models'),
+   useSensitiveDataClient: () => mockSensitiveDataClient,
+   useSession: () => ({ sendVerificationCode: jest.fn() }),
+-  useConfig: () => ({ servicesWithEmailVerification: ['123456'] }),
++  useConfig: () => ({
++    servicesWithEmailVerification: ['123456'],
++    googleAuthConfig: { enabled: true },
++    appleAuthConfig: { enabled: true },
++  }),
+ }));
+ 
+ const mockPasswordlessNavigate = jest.fn();
+diff --git a/packages/fxa-settings/src/pages/Signin/index.test.tsx b/packages/fxa-settings/src/pages/Signin/index.test.tsx
+index 5f5cf61427..bd85518a99 100644
+--- a/packages/fxa-settings/src/pages/Signin/index.test.tsx
++++ b/packages/fxa-settings/src/pages/Signin/index.test.tsx
+@@ -119,6 +119,8 @@ jest.mock('../../models', () => {
+     }),
+     useConfig: () => ({
+       servicesWithEmailVerification: ['123456'],
++      googleAuthConfig: { enabled: true },
++      appleAuthConfig: { enabled: true },
+       featureFlags: {
+         passkeysEnabled: true,
+         passkeyAuthenticationEnabled: true,

@@ -205,6 +205,7 @@ The self-hosted Mozilla accounts, with `compose/fxa.yml` in `COMPOSE_FILE`: [Sel
 | `FXA_SIGNUPS` | `fxa.signups` | `open` | who can create an account: `open`, `allowlist` or `closed`: [Who can sign up](../accounts.md#who-can-sign-up) | |
 | `FXA_SIGNUP_ALLOWLIST` | `fxa.signupAllowlist` (a list, or one string) | empty | with `allowlist`, the emails and `@domains` allowed, comma-separated | |
 | `FXA_MAX_ACCOUNTS` | `fxa.maxAccounts` | `initial:unlimited` | the most accounts that can be created: [Limits](../limits.md#fxa_max_accounts) | |
+| `FXA_SSO_LINK_EXISTING` | `fxa.sso.linkExisting` | `refuse` | `refuse`: the accounts database refuses to link a third-party login to an account that has a password; `allow`: linked by the email alone: [Third-party sign-in](../accounts.md#linking-a-login-to-an-existing-account) | |
 | `FXA_CLIENT_ADDRESS_DEPTH` | `fxa.clientAddressDepth` | `2` | the reverse proxies in front of the accounts API, plus 1: where the rate limits find the client IP address ([Client IP address](../reverse-proxy.md#client-ip-address)) | |
 | `FXA_ACCESS_TOKEN_LIFETIME` | `fxa.accessTokenLifetime` | `"60 minutes"` | the lifetime of Firefox's access tokens (Mozilla's default: `"365 minutes"`) | |
 | `FXA_ACCOUNT_EVENTS` | `fxa.accountEvents` | `false` | `true`: record the security history of every account, with IP addresses: [Security history](../accounts.md#security-history) | |

@@ -25,6 +25,8 @@ Environment="FXA_SIGNUPS=%FXA_SIGNUPS%"
 Environment="FXA_SIGNUP_ALLOWLIST=%FXA_SIGNUP_ALLOWLIST%"
 # the most accounts (empty: initial:unlimited), see docs/limits.md#fxa_max_accounts
 Environment="FXA_MAX_ACCOUNTS=%FXA_MAX_ACCOUNTS%"
+# a third-party login linked to an account with a password: refuse (empty) or allow, see docs/accounts.md#third-party-sign-in
+Environment="FXA_SSO_LINK_EXISTING=%FXA_SSO_LINK_EXISTING%"
 Exec=fxa-init
 
 AutoUpdate=registry

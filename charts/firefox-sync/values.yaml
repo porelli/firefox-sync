@@ -88,6 +88,11 @@ fxa:
   # formats as maxUsers: N or unlimited (or fixed:N) set on every start, read-only in the admin
   # UI; initial:N set once, then managed in the admin UI
   maxAccounts: "initial:unlimited"
+  sso:
+    # FXA_SSO_LINK_EXISTING: refuse (the database refuses to link a third-party login to an
+    # account that has a password, which FxA would do by email alone) or allow
+    # (docs/accounts.md#third-party-sign-in)
+    linkExisting: refuse
   # FXA_ACCOUNT_EVENTS: true records the security history of every account (sign-ins, password,
   # 2-step and recovery key changes) with the IP address of each (docs/accounts.md#security-history)
   accountEvents: false

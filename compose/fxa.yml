@@ -144,6 +144,8 @@ services:
       FXA_SIGNUP_ALLOWLIST: ${FXA_SIGNUP_ALLOWLIST:-}
       # the most accounts: N or unlimited (every start), initial:N (once, then the admin UI)
       FXA_MAX_ACCOUNTS: ${FXA_MAX_ACCOUNTS:-initial:unlimited}
+      # a third-party login linked to an account with a password: refuse (empty) or allow
+      FXA_SSO_LINK_EXISTING: ${FXA_SSO_LINK_EXISTING:-}
     depends_on:
       fxa-migrations:
         condition: service_completed_successfully
@@ -308,6 +310,11 @@ services:
       # where the pages' Glean pings go (they turn Glean on by themselves, whatever
       # no-telemetry.env says): to these pages, which answer 404, never to Mozilla's default
       GLEAN_SERVER_ENDPOINT: ${FXA_CONTENT_URL}
+      # no "Continue with Google" or "Apple": they need Mozilla's clients. Images with
+      # mozilla/fxa third-party-auth-flags (upstream-patches.yml) hide the buttons, older
+      # ones show them whatever this says (docs/accounts.md#third-party-sign-in)
+      GOOGLE_AUTH_ENABLED: "false"
+      APPLE_AUTH_ENABLED: "false"
     volumes:
       - ../config/fxa:/fxa-config:ro
     depends_on:

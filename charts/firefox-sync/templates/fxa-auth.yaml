@@ -281,6 +281,9 @@ spec:
             # the most accounts: N or unlimited (every start), initial:N (once, then the admin UI)
             - name: FXA_MAX_ACCOUNTS
               value: {{ include "firefox-sync.number" $f.maxAccounts | quote }}
+            # a third-party login linked to an account with a password: refuse or allow
+            - name: FXA_SSO_LINK_EXISTING
+              value: {{ $f.sso.linkExisting | quote }}
         # compose's depends_on fxa-redis (service_healthy): it answers (up to 5 minutes), to
         # its password (redis-cli reads REDISCLI_AUTH)
         - name: wait-redis

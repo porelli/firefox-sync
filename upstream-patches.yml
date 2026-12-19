@@ -121,3 +121,25 @@
     Nothing to undo: the migrations' commands (compose/fxa.yml, the Quadlet
     firefox-sync-fxa-migrations.container, the chart's fxa-auth.yaml) already stop at
     "Access denied for user"; tests/helm-fxa.sh checks it with every image tested.
+
+# Not pinned yet: the pull request is not opened (porelli/fxa third-party-auth-flags, a11529f873,
+# on mozilla/fxa main c911921444). Once it has a number, fill pr and base (the merge base) and
+# uncomment. Release v1.350.0 takes the port (one import line of a test file differs).
+# - id: fxa-third-party-auth-flags
+#   repo: mozilla/fxa
+#   pr: <number>
+#   head_repo: porelli/fxa
+#   base: c9119214445a15d8507c2b607e1d4e74972f352c
+#   sha: a11529f8735e042c22da35013d3c22062578dc3f
+#   component: fxa-mono
+#   ports: upstream-patches/fxa-third-party-auth-flags
+#   why: >-
+#     fix(settings, content): hide third-party sign-in buttons when disabled. The accounts pages
+#     show "Continue with Google" and "Continue with Apple" whatever GOOGLE_AUTH_ENABLED and
+#     APPLE_AUTH_ENABLED say (and the content server reads both as strings, so "false" is on):
+#     self-hosted, both buttons go to Google and Apple with Mozilla's clients and can't work.
+#     The stack sets both to false for the accounts pages; with this the buttons are gone.
+#   when_released: >-
+#     In docs/accounts.md#the-buttons say the release instead of "our accounts images carry the
+#     upstream fix", and drop the "Images with mozilla/fxa third-party-auth-flags" comment of
+#     compose/fxa.yml (keep GOOGLE_AUTH_ENABLED and APPLE_AUTH_ENABLED). Remove the ports directory.

@@ -156,6 +156,31 @@ So to take the policy back from the page, change `.env` and run `docker compose 
 
 The page itself (the allowlist, removing entries): [Sign-ups](admin/accounts.md#sign-ups).
 
+## Third-party sign-in
+
+Mozilla's accounts let people sign in with another provider: "Continue with Google" and "Continue with Apple". Self-hosted, those two can't work, because they need Mozilla's own clients at Google and Apple. Signing in with your own OpenID Connect provider (Keycloak, for example) isn't available yet: it needs a change to the accounts service.
+
+### The buttons
+
+The accounts pages of release v1.350.0 show both buttons whatever the settings, and they can't work. The stack sets `GOOGLE_AUTH_ENABLED=false` and `APPLE_AUTH_ENABLED=false` for the accounts pages (compose, the Quadlets and the chart). They take effect once our accounts images carry the upstream fix that makes the pages follow them (mozilla/fxa `third-party-auth-flags`, [Upstream patches](reference/images.md#upstream-patches)): the buttons are gone then, with the "or" above them.
+
+### Linking a login to an existing account
+
+When someone signs in with a provider and their email already has an account, the accounts service links that login to the account. It doesn't ask for the account's password or second step first, and sends a "New account linked" email afterwards. Whoever controls that email at the provider then gets into the account: its settings, its devices, and the sites that sign in with it (the admin UI too, if that email is an admin). They don't get the Sync data, which is encrypted with a key that comes from the password.
+
+So the accounts database refuses that link, whichever provider it comes from:
+
+| `FXA_SSO_LINK_EXISTING` | Helm | A login linked to an account that has a password |
+|---|---|---|
+| `refuse` (default, empty too) | `fxa.sso.linkExisting: refuse` | refused |
+| `allow` | `fxa.sso.linkExisting: allow` | linked by the email alone, as Mozilla's accounts do |
+
+- What is refused: a new link to an account whose password is set. A first sign-in with a provider still works: the accounts service creates the account without a password, then links it.
+- What isn't: an account that has no password yet, made by an earlier sign-in with a provider, can still be linked to another login with the same email, and whoever does so can set its password. Only trust a provider whose users can't choose or change their email.
+- How: `fxa-policy` installs a trigger on the accounts' linked-accounts table (`fxa.ffs_link_guard`) at every start, and drops it with `allow`. Any other value stops `fxa-policy` with an error that names the setting. It works the same with [ADMIN_ACCESS_EXTERNAL](admin/accounts.md#access-managed-elsewhere).
+- What the person sees: the accounts service answers "Unexpected error" (500, errno 999), and the accounts pages go back to "Enter your email" without a message, as for a sign-up the [policy](#who-can-sign-up) refuses through a provider. Nothing is changed and no email is sent. The database's error, which the accounts service gets, names the setting: `Third-party sign-in refused: the account has a password (FXA_SSO_LINK_EXISTING=refuse)`. A better message would need a change to the accounts pages.
+- The accounts settings have no way to connect a provider to an account, only to unlink one. To let someone who already has a password sign in with a provider, set `allow` for the time it takes. With `allow`, every account is only as safe as the provider's emails.
+
 ## Security history
 
 The security history is off by default. With it on, the accounts service records every sign-in with the IP address it came from.
@@ -236,7 +261,7 @@ To be sure it stays so:
 - Send tab to device uses Mozilla's public push service, as Firefox does with Mozilla accounts.
 - Pairing a phone with a QR code ([Pair a phone](firefox.md#pair-a-phone)) uses Mozilla's channel server, unless you run your own: see [Pairing](reverse-proxy.md#pairing). Its image follows `FXA_IMAGE`; with Mozilla's accounts image, set `FXA_PAIRING_IMAGE` too.
 - The accounts service rate-limits sign-in attempts itself, in Redis, with upstream's `rate-limit-rules.txt`. For example: 5 failed sign-ins per IP address and email in 15 minutes. It reads the client's address from `X-Forwarded-For`, see [Client IP address](reverse-proxy.md#client-ip-address).
-- Not available: payments and subscriptions, the recovery phone (SMS), sign-in with Google or Apple, and the deferred clean-up tasks and event notifications to other services. They need Google Cloud. The [security history](#security-history) does not.
+- Not available: payments and subscriptions, the recovery phone (SMS), sign-in with Google or Apple ([Third-party sign-in](#third-party-sign-in)), and the deferred clean-up tasks and event notifications to other services. They need Google Cloud. The [security history](#security-history) does not.
 
 ### Only your own accounts
 

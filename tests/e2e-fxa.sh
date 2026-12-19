@@ -1137,8 +1137,11 @@ echo "== the admin UI's user changes the accounts only through the procedures of
 # (the errors too; not the warning of the MariaDB client about MYSQL_PWD)
 if [ "${FXA_DB_CONTAINERS:-1}" = 0 ]; then
   as_ffs_admin() { docker exec -i -e MYSQL_PWD="${FXA_ADMIN_DB_PASSWORD}" "${EXTDB}" "${DB_CLIENT}" -uffs_admin -h 127.0.0.1 --protocol=tcp -sN -e "$1" < /dev/null 2>&1 | grep -v '^WARNING: '; }
+  # the accounts services' own user, as fxa-auth connects
+  as_fxa_auth() { docker exec -i -e MYSQL_PWD="${FXA_MYSQL_PASSWORD}" "${EXTDB}" "${DB_CLIENT}" -u"${FXA_MYSQL_USER}" -h 127.0.0.1 --protocol=tcp -sN -e "$1" < /dev/null 2>&1 | grep -v '^WARNING: '; }
 else
   as_ffs_admin() { dc exec -T -e MYSQL_PWD="${FXA_ADMIN_DB_PASSWORD}" fxa-db "${DB_CLIENT}" -uffs_admin -h 127.0.0.1 --protocol=tcp -sN -e "$1" < /dev/null 2>&1 | grep -v '^WARNING: '; }
+  as_fxa_auth() { dc exec -T -e MYSQL_PWD="${FXA_MYSQL_PASSWORD}" fxa-db "${DB_CLIENT}" -u"${FXA_MYSQL_USER}" -h 127.0.0.1 --protocol=tcp -sN -e "$1" < /dev/null 2>&1 | grep -v '^WARNING: '; }
 fi
 check "$(as_ffs_admin 'SELECT COUNT(uid) > 0 FROM fxa.accounts')" 1 "ffs_admin reads the accounts"
 check "$(as_ffs_admin 'DELETE FROM fxa.sessionTokens WHERE uid IS NULL' | grep -c 'command denied')" 1 "ffs_admin cannot delete FxA's sessions itself"
@@ -1232,6 +1235,35 @@ fxa_sql "UPDATE ffs.settings SET value = '0' WHERE name = 'max_accounts'" > /dev
 check "$(fxa_sql "SELECT ffs.signup_refusal('nobody@example.com'), ffs.signup_allowed('nobody@example.com')" | tr '\t' ' ')" "full 0" "max accounts 0: ffs.signup_refusal says full"
 fxa_sql "UPDATE ffs.settings SET value = 'unlimited' WHERE name = 'max_accounts'" > /dev/null
 check "$(fxa_sql "SELECT COALESCE(ffs.signup_refusal('nobody@example.com'), 'allowed')")" allowed "max accounts unlimited: allowed (@example.com on the list)"
+# the link guard (docs/accounts.md#linking-a-login-to-an-existing-account): what fxa-auth's
+# createLinkedAccount inserts, as its database user, for any providerId. An account with a
+# password refused; one without (as the new-account path creates it, then links it) allowed
+echo "== third-party logins: never linked to an account that has a password (FXA_SSO_LINK_EXISTING)"
+link_uid=$(fxa_sql "SELECT HEX(uid) FROM fxa.accounts WHERE verifierSetAt > 0 ORDER BY createdAt LIMIT 1")
+link_insert() { echo "INSERT INTO fxa.linkedAccounts (uid, id, providerId, authAt, enabled) VALUES (UNHEX('${link_uid}'), 'ffs-e2e-link-$1', $1, 1, 1)"; }
+links() { fxa_sql "SELECT COUNT(*) FROM fxa.linkedAccounts WHERE id LIKE 'ffs-e2e-link-%'"; }
+link_guard() { fxa_sql "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = 'fxa' AND trigger_name = 'ffs_link_guard' AND event_object_table = 'linkedAccounts' AND action_timing = 'BEFORE' AND event_manipulation = 'INSERT'"; }
+check "$([ -n "${link_uid}" ] && echo 1) $(link_guard)" "1 1" "fxa-policy installed the link guard (FXA_SSO_LINK_EXISTING=refuse in .env)"
+for provider in 1 2 3; do
+  check "$(as_fxa_auth "$(link_insert "${provider}")" | grep -c 'Third-party sign-in refused: the account has a password (FXA_SSO_LINK_EXISTING=refuse)') $(links)" "1 0" \
+    "the link of a login (providerId ${provider}) to an account with a password refused, as fxa-auth's user"
+done
+# the new-account path: the account made without a password (verifierSetAt 0), then linked; rolled back
+check "$(as_fxa_auth "START TRANSACTION; UPDATE fxa.accounts SET verifierSetAt = 0 WHERE uid = UNHEX('${link_uid}'); $(link_insert 3); SELECT COUNT(*) FROM fxa.linkedAccounts WHERE id = 'ffs-e2e-link-3'; ROLLBACK") $(links) $(fxa_sql "SELECT verifierSetAt > 0 FROM fxa.accounts WHERE uid = UNHEX('${link_uid}')")" "1 0 1" \
+  "an account without a password (a new third-party login's) is linked"
+set_env FXA_SSO_LINK_EXISTING allow
+dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
+check "$? $(link_guard) $(grep -c 'FXA_SSO_LINK_EXISTING=allow' "${WORK}/fxa-policy-link.log")" "0 0 1" "FXA_SSO_LINK_EXISTING=allow: fxa-policy drops the link guard, and warns"
+as_fxa_auth "$(link_insert 3)" > /dev/null
+check "$(links)" 1 "with allow, a login linked to an account with a password, as before"
+fxa_sql "DELETE FROM fxa.linkedAccounts WHERE id LIKE 'ffs-e2e-link-%'" > /dev/null
+set_env FXA_SSO_LINK_EXISTING sometimes
+dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
+check "$? $(grep -c 'FXA_SSO_LINK_EXISTING="sometimes" is not valid: refuse' "${WORK}/fxa-policy-link.log") $(link_guard)" "1 1 0" "fxa-policy refuses FXA_SSO_LINK_EXISTING=sometimes before any change, and says why"
+set_env FXA_SSO_LINK_EXISTING ""
+dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
+check "$? $(link_guard) $(grep -c 'FXA_SSO_LINK_EXISTING=refuse' "${WORK}/fxa-policy-link.log")" "0 1 1" "FXA_SSO_LINK_EXISTING empty: refuse, the link guard back"
+set_env FXA_SSO_LINK_EXISTING refuse
 if [ "${FXA_DB_CONTAINERS:-1}" = 1 ] && runs admin; then
   echo "== access managed elsewhere: ffs_access keeps the sign-up allowlist and disables accounts by email, the admin UI read-only"
   ACCESS_PW="access$(date +%s)"
@@ -1240,6 +1272,7 @@ if [ "${FXA_DB_CONTAINERS:-1}" = 1 ] && runs admin; then
   set_env FXA_SIGNUP_ALLOWLIST ""
   dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-access.log" 2>&1
   check "$? $(fxa_sql "SELECT GROUP_CONCAT(entry) FROM ffs.signup_allowlist")" "0 @example.com" "fxa-policy with ADMIN_ACCESS_EXTERNAL: the allowlist's rows left as they are"
+  check "$(link_guard) $(as_fxa_auth "$(link_insert 3)" | grep -c 'FXA_SSO_LINK_EXISTING=refuse') $(links)" "1 1 0" "with ADMIN_ACCESS_EXTERNAL the link guard is the same"
   as_ffs_access() { dc exec -T -e MYSQL_PWD="${ACCESS_PW}" fxa-db "${DB_CLIENT}" -uffs_access -h 127.0.0.1 --protocol=tcp -sN -e "$1" < /dev/null 2>&1 | grep -v '^WARNING: '; }
   access_grants() { as_ffs_access 'SHOW GRANTS' | grep -cE 'GRANT (SELECT, INSERT, DELETE ON `?ffs`?\.`?signup_allowlist`?|EXECUTE ON PROCEDURE `?ffs`?\.`?((disable|enable|delete)_account_by_email|disable_accounts_not_allowed)`?) '; }
   check "$(access_grants) $(as_ffs_access 'SHOW GRANTS' | grep -c ' ON ')" "5 6" "ffs_access: the allowlist's rows, the three procedures by email and the sweep, nothing else"

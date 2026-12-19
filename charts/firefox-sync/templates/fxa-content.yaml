@@ -105,6 +105,11 @@ spec:
             # the pages' Glean pings go to these pages (404), never to Mozilla's default (compose's)
             - name: GLEAN_SERVER_ENDPOINT
               value: {{ $f.contentUrl | quote }}
+            # no "Continue with Google" or "Apple" (they need Mozilla's clients): compose's
+            - name: GOOGLE_AUTH_ENABLED
+              value: "false"
+            - name: APPLE_AUTH_ENABLED
+              value: "false"
             {{- with include "firefox-sync.fxaCaEnv" . }}{{ . | nindent 12 }}{{ end }}
           ports:
             - name: http

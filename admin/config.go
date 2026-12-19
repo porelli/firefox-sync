@@ -58,7 +58,7 @@ var configVars = map[string]bool{
 	"FXA_AUTH_UPSTREAM": false, "FXA_CONTENT_INTERNAL_URL": false, "FXA_PROFILE_INTERNAL_URL": false, "FXA_PAIRING_INTERNAL_URL": false,
 	"FXA_MAX_ACCOUNTS": false, "FXA_CLIENT_ADDRESS_DEPTH": false, "FXA_ACCESS_TOKEN_LIFETIME": false, "FXA_ACCOUNT_EVENTS": false,
 	// fxa-init
-	"FXA_DB_ROOT_USER": false, "FXA_MYSQL_USER": false, "FXA_SIGNUPS": false, "FXA_SIGNUP_ALLOWLIST": false, "FXA_INIT_TIMEOUT": false,
+	"FXA_DB_ROOT_USER": false, "FXA_MYSQL_USER": false, "FXA_SIGNUPS": false, "FXA_SIGNUP_ALLOWLIST": false, "FXA_INIT_TIMEOUT": false, "FXA_SSO_LINK_EXISTING": false,
 	// signing in to the admin UI
 	"ADMIN_OIDC_ISSUER": false, "ADMIN_OIDC_CLIENT_ID": false, "ADMIN_OIDC_REDIRECT_URL": false, "ADMIN_OIDC_SCOPES": false,
 	"ADMIN_OIDC_NAME": false, "ADMIN_OIDC_GROUPS_CLAIM": false, "ADMIN_OIDC_TRUST_UNVERIFIED_EMAIL": false,

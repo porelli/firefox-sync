@@ -11,11 +11,14 @@ What changed for those who run firefox-sync. A release gets the entries of Unrel
 ### Changed
 
 - syncstorage-rs 0.26.0: the Sync server images no longer carry an upstream patch, [mozilla-services/syncstorage-rs#2811](https://github.com/mozilla-services/syncstorage-rs/pull/2811) is in the release. With 0.26.0 `/__heartbeat__` also checks the tokenserver's database (503 when it cannot reach it), and the data deletion endpoint, still off here, takes only FxA's account ids of 32 hex characters. See [Upstream patches](docs/reference/images.md#upstream-patches).
+- Self-hosted accounts: the accounts pages get `GOOGLE_AUTH_ENABLED=false` and `APPLE_AUTH_ENABLED=false`. Once our accounts images carry the upstream fix that makes the pages follow them, the "Continue with Google" and "Continue with Apple" buttons, which can't work self-hosted, are gone. See [Third-party sign-in](docs/accounts.md#the-buttons).
 - Smaller images, by @ajctrl: the accounts image is about 460 MB to download instead of 935 MB (2 GB unpacked instead of 3.8 GB), the Sync server images about 135 MB instead of 215-225 MB (400-450 MB unpacked instead of 710-770 MB). The accounts image no longer ships what the stack does not run: the payments builds, the development and staging builds of the settings pages and their duplicate copy, Next.js's native compiler, and build caches. The Sync server images strip the server's debug information and no longer keep the Python wheel files in a layer. To debug a crash, every release also has debug images of the Sync server with its full debug information and `RUST_BACKTRACE=1`, under their own tags: `SYNC_IMAGE_TAG=<release>-debug` or `debug-latest`. See [Images](docs/reference/images.md#sync-server) and [Troubleshooting](docs/troubleshooting.md#sync-server).
 
 ### Fixed
 
 ### Security
+
+- Self-hosted accounts: a third-party login is no longer linked to an existing account that has a password. The accounts service links one by its email alone, without the password or second step, so whoever controls that email at the provider got into the account. The accounts database now refuses it (`FXA_SSO_LINK_EXISTING=refuse`, the default; Helm `fxa.sso.linkExisting`). A first sign-in with a provider still creates its account. `allow` restores the old behaviour. See [Linking a login to an existing account](docs/accounts.md#linking-a-login-to-an-existing-account).
 
 ## v2026.12.15 — 2026-12-15
 

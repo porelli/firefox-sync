@@ -142,6 +142,16 @@
             }
           ]
         },
+        "sso": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "linkExisting": {
+              "type": "string",
+              "enum": ["refuse", "allow"]
+            }
+          }
+        },
         "accountEvents": {
           "type": ["string", "boolean"]
         },
