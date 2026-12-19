@@ -125,9 +125,10 @@ dump_mysql() {
   # MySQL's own dump would add the GTIDs of the server, which a restore elsewhere refuses
   [ "${DUMP}" = mysqldump ] && set -- "$@" --set-gtid-purged=OFF
   # the accounts' databases have events (the tokenserver user has no EVENT grant). Their
-  # only trigger is the sign-up policy's, which fxa-policy installs again at every start:
-  # MariaDB dumps it as fxa.ffs_signup_policy ON fxa.accounts, a copy restored into another
-  # database would put it on the real one
+  # triggers are fxa-policy's, which it installs again at every start: the sign-up policy's
+  # (fxa.ffs_signup_policy ON fxa.accounts) and the link guard's (fxa.ffs_link_guard and
+  # fxa.ffs_link_guard_update ON fxa.linkedAccounts). MariaDB dumps them with fxa. in their
+  # names, a copy restored into another database would put them on the real tables
   if [ "${SCOPE}" = accounts ]; then
     set -- "$@" --events --skip-triggers
   else
