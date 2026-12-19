@@ -1608,20 +1608,8 @@ echo "upstream patches of the image: ${UPSTREAM_PATCHES:-none (no label)}"
 # line: the upstream pull request that fixes it (- when there is none yet: always handled so)
 # and the test, relative to tools/integration_tests (pytest's rootdir in the image). An entry
 # goes once every image tested has its fix, built in by upstream-patches.yml or released.
-# - tokenserver/test_misc.py::test_user_updates_with_new_client_state creates its old row at
-#   the current millisecond, and the tokenserver replaces only the rows created strictly
-#   before the new one (created_at < its timestamp): when both fall in the same millisecond
-#   (about 1 in 100 here, the request takes about 1 ms) nothing is replaced and the test fails.
-# - test_storage.py::test_if_modified_since_on_info_views writes xxx_col1, reads its time ts1,
-#   then writes xxx_col2 and expects /info/collections to be newer than ts1. Sync times are
-#   in centiseconds and the server refuses (503, which the test retries) only a write that
-#   would not advance its collection's time, not the user's: a first write to xxx_col2 in
-#   the same centisecond as ts1 gets ts1 too, and X-If-Modified-Since ts1 gets a 304 (about
-#   1 in 10 here, when the test runs in a loop).
-UPSTREAM_RACY=(
-  "mozilla-services/syncstorage-rs#2811 tokenserver/test_misc.py::test_user_updates_with_new_client_state"
-  "mozilla-services/syncstorage-rs#2811 test_storage.py::test_if_modified_since_on_info_views"
-)
+# None today: the last two (mozilla-services/syncstorage-rs#2811) are fixed in 0.26.0.
+UPSTREAM_RACY=()
 # racy <suite>: the entries of UPSTREAM_RACY under <suite> (a test file or directory relative
 # to tools/integration_tests) whose fix the image does not have
 racy() {
@@ -1711,8 +1699,11 @@ UPSTREAM_TS="tools/integration_tests/tokenserver --ignore=tools/integration_test
 in_app "${DELETE_ENV}$(pytest_sh "${UPSTREAM_TS}$(racy_deselect tokenserver/)")"
 check "$?" 0 "upstream tokenserver tests"
 if [ -n "${DELETE_ENV}" ]; then
-  # the route is there, and refuses what is not signed (a 404 when it is off)
-  check "$(in_app "curl -s -o /dev/null -w '%{http_code}' -X DELETE http://syncstorage:8000/1.0/users/ffs-e2e-nobody/storage")" 401 \
+  # the route is there, and refuses what is not signed (a 404 when it is off). An FxA uid of
+  # 32 hex characters: since 0.26.0 (mozilla-services/syncstorage-rs#2794) the route takes
+  # only those, like FxA's own validator, and any other path is a 404 (0.25.x took
+  # [A-Za-z0-9_-]{1,64}, this one too)
+  check "$(in_app "curl -s -o /dev/null -w '%{http_code}' -X DELETE http://syncstorage:8000/1.0/users/ffe2e000000000000000000000000000/storage")" 401 \
     "the delete endpoint is on and refuses a request without an assertion"
 fi
 racy_run tokenserver/

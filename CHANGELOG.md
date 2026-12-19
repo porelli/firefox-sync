@@ -10,6 +10,7 @@ What changed for those who run firefox-sync. A release gets the entries of Unrel
 
 ### Changed
 
+- syncstorage-rs 0.26.0: the Sync server images no longer carry an upstream patch, [mozilla-services/syncstorage-rs#2811](https://github.com/mozilla-services/syncstorage-rs/pull/2811) is in the release. With 0.26.0 `/__heartbeat__` also checks the tokenserver's database (503 when it cannot reach it), and the data deletion endpoint, still off here, takes only FxA's account ids of 32 hex characters. See [Upstream patches](docs/reference/images.md#upstream-patches).
 - Smaller images, by @ajctrl: the accounts image is about 460 MB to download instead of 935 MB (2 GB unpacked instead of 3.8 GB), the Sync server images about 135 MB instead of 215-225 MB (400-450 MB unpacked instead of 710-770 MB). The accounts image no longer ships what the stack does not run: the payments builds, the development and staging builds of the settings pages and their duplicate copy, Next.js's native compiler, and build caches. The Sync server images strip the server's debug information and no longer keep the Python wheel files in a layer. To debug a crash, every release also has debug images of the Sync server with its full debug information and `RUST_BACKTRACE=1`, under their own tags: `SYNC_IMAGE_TAG=<release>-debug` or `debug-latest`. See [Images](docs/reference/images.md#sync-server) and [Troubleshooting](docs/troubleshooting.md#sync-server).
 
 ### Fixed

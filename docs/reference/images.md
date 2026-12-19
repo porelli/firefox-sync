@@ -85,7 +85,6 @@ Today:
 |---|---|---|
 | [mozilla/fxa#21494](https://github.com/mozilla/fxa/pull/21494) | `fxa-mono` | the accounts' migrations on MariaDB 12, see [MariaDB 12](../accounts.md#mariadb-12) |
 | [mozilla/fxa#21731](https://github.com/mozilla/fxa/pull/21731) | `fxa-mono` | with mysql2, `fxa-migrations` exited without an error when the database refused its user (a wrong `FXA_MYSQL_PASSWORD`), instead of stopping at once with `Access denied`, see [Troubleshooting](../troubleshooting.md#self-hosted-accounts) |
-| [mozilla-services/syncstorage-rs#2811](https://github.com/mozilla-services/syncstorage-rs/pull/2811) | `syncstorage-rs-mysql`, `syncstorage-rs-postgres` | two upstream tests that failed when two writes fell in the same millisecond or centisecond (Mozilla's merge of our #2671 and #2680). Merged, not in a release yet |
 
 Each image lists what was applied in its label `org.firefox-sync.upstream-patches`:
 
