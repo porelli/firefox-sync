@@ -43,7 +43,7 @@ The backup service is optional. Every night it dumps each database into a volume
 
 - MariaDB: `mariadb-dump --single-transaction --routines --triggers`.
 - PostgreSQL: `pg_dump --no-owner --no-privileges`. The roles a dump would name exist on a new server only after the init container ran, and it gives the grants again at every start. `ffs_admin` is also dumped with `--clean --if-exists`, so it restores over its tables.
-- The accounts: `mysqldump` (`mariadb-dump` with `FXA_DB=mariadb`), with the events, and without the trigger of the sign-up policy. `fxa-policy` installs it again at every start, before the accounts service, so a copy restored elsewhere never puts it on the real `fxa.accounts`.
+- The accounts: `mysqldump` (`mariadb-dump` with `FXA_DB=mariadb`), with the events, and without the triggers: the sign-up policy's on `fxa.accounts` and the [link guard](accounts.md#linking-a-login-to-an-existing-account)'s two on `fxa.linkedAccounts`. `fxa-policy` installs them again at every start, before the accounts service, so a copy restored elsewhere never puts them on the real tables.
 
 </details>
 
@@ -185,7 +185,7 @@ With docker compose, on the same host or a new one: you need the `.env` of the s
       done'
     ```
 
-    The views and procedures of `ffs` carry that user as their `DEFINER`. Only that user, or one with `SET_ANY_DEFINER` (`SET_USER_ID` on MySQL before 8.2, `SET USER` on MariaDB), can restore them. At the next start `fxa-policy` installs the trigger of the sign-up policy again, and the admin UI's user and its grants, before the accounts service starts.
+    The views and procedures of `ffs` carry that user as their `DEFINER`. Only that user, or one with `SET_ANY_DEFINER` (`SET_USER_ID` on MySQL before 8.2, `SET USER` on MariaDB), can restore them. At the next start `fxa-policy` installs the triggers again (the sign-up policy's and, with `FXA_SSO_LINK_EXISTING=refuse`, the link guard's), and the admin UI's user and its grants, before the accounts service starts.
 1. The tokenserver, as the tokenserver user: it is the `DEFINER` of the max users trigger and procedure. With `SYNC_DB=mysql`, use `mysql` instead of `mariadb`:
 
     ```bash
@@ -285,7 +285,7 @@ systemctl --user start firefox-sync-fxa-content.service firefox-sync-fxa-profile
   firefox-sync-fxa-profile-worker.service firefox-sync-fxa-profile-static.service
 ```
 
-`firefox-sync-fxa-policy.service` must run again: the dump of `fxa` has no trigger of the sign-up policy. Without it, only the admin UI's sign-up gate holds closed or allowlist sign-ups.
+`firefox-sync-fxa-policy.service` must run again (`systemctl --user restart firefox-sync-fxa-policy.service`): the dump of `fxa` has no triggers, and the restore drops the tables that had them. Without the rerun, only the admin UI's sign-up gate holds closed or allowlist sign-ups, and the [link guard](accounts.md#linking-a-login-to-an-existing-account) is off: nothing else refuses a third-party login linked to an account with a password. The admin UI then says "Link guard missing" under Needs attention.
 
 ## Restore on Kubernetes
 
@@ -372,7 +372,7 @@ Then, on the same cluster or the new one, with `F=ffs-firefox-sync`:
         PGPASSWORD="$ADMIN_DB_PASSWORD" psql -h "$TOKENSERVER_DB_HOST" -U "$ADMIN_DB_USER" -d "$ADMIN_DB_NAME" -v ON_ERROR_STOP=1'
     ```
 
-1. Start the admin UI again with `kubectl scale deploy/$F-admin --replicas=1`. With the accounts, their servers too: `kubectl scale deploy/$F-fxa-auth deploy/$F-fxa-content deploy/$F-fxa-profile --replicas=1` (auth's init containers install the sign-up policy's trigger again, and the admin UI's user). Then remove what the restore left: `kubectl delete job restore-accounts restore-tokenserver restore-admin restore-storage restore-sync --ignore-not-found`. The migrations bring an older schema up to date. A later `helm upgrade` keeps the chart's replicas (one each).
+1. Start the admin UI again with `kubectl scale deploy/$F-admin --replicas=1`. With the accounts, their servers too: `kubectl scale deploy/$F-fxa-auth deploy/$F-fxa-content deploy/$F-fxa-profile --replicas=1` (auth's init containers install the triggers again, the sign-up policy's and the link guard's, and the admin UI's user). Then remove what the restore left: `kubectl delete job restore-accounts restore-tokenserver restore-admin restore-storage restore-sync --ignore-not-found`. The migrations bring an older schema up to date. A later `helm upgrade` keeps the chart's replicas (one each).
 
 ## Test a restore
 
