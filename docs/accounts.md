@@ -162,7 +162,7 @@ Mozilla's accounts let people sign in with another provider: "Continue with Goog
 
 ### The buttons
 
-The accounts pages of release v1.350.0 show both buttons whatever the settings, and they can't work. The stack sets `GOOGLE_AUTH_ENABLED=false` and `APPLE_AUTH_ENABLED=false` for the accounts pages (compose, the Quadlets and the chart), with no setting to change them: with nothing to make them work, there is nothing to turn on. On v1.350.0 they change nothing (the pages read both as text, so `false` counts as on). They take effect once our accounts images carry the upstream fix that makes the pages follow them (mozilla/fxa `third-party-auth-flags`, pinned in `upstream-patches.yml`, see [Upstream patches](reference/images.md#upstream-patches)): the buttons are gone then, with the "or" above them.
+The accounts pages of release v1.350.0 show both buttons whatever the settings, and they can't work. The stack sets `GOOGLE_AUTH_ENABLED=false` and `APPLE_AUTH_ENABLED=false` for the accounts pages (compose, the Quadlets and the chart), with no setting to change them: with nothing to make them work, there is nothing to turn on. On v1.350.0 they change nothing (the pages read both as text, so `false` counts as on). They take effect once the upstream fix that makes the pages follow them (mozilla/fxa `third-party-auth-flags`) is pinned in `upstream-patches.yml` and our accounts images carry it (see [Upstream patches](reference/images.md#upstream-patches)): the buttons are gone then, with the "or" above them.
 
 ### Linking a login to an existing account
 

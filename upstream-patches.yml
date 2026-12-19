@@ -134,12 +134,12 @@
 #   component: fxa-mono
 #   ports: upstream-patches/fxa-third-party-auth-flags
 #   why: >-
-#     fix(settings, content): hide third-party sign-in buttons when disabled. The accounts pages
+#     fix(settings, content-server): hide third-party sign-in buttons when disabled. The accounts pages
 #     show "Continue with Google" and "Continue with Apple" whatever GOOGLE_AUTH_ENABLED and
 #     APPLE_AUTH_ENABLED say (and the content server reads both as strings, so "false" is on):
 #     self-hosted, both buttons go to Google and Apple with Mozilla's clients and can't work.
 #     The stack sets both to false for the accounts pages; with this the buttons are gone.
 #   when_released: >-
-#     In docs/accounts.md#the-buttons say the release instead of "our accounts images carry the
-#     upstream fix", and drop the "Images with mozilla/fxa third-party-auth-flags" comment of
+#     In docs/accounts.md#the-buttons say the release instead of "once the upstream fix ... is
+#     pinned ... and our accounts images carry it", and drop the "Images with mozilla/fxa third-party-auth-flags" comment of
 #     compose/fxa.yml (keep GOOGLE_AUTH_ENABLED and APPLE_AUTH_ENABLED). Remove the ports directory.
