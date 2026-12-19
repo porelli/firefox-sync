@@ -142,7 +142,7 @@ How many accounts can be created at all, whoever signs up, is `FXA_MAX_ACCOUNTS`
 
 How the policy is enforced:
 
-- The accounts database refuses the account itself. `fxa-policy` runs before the accounts service at every start, and installs a trigger on the accounts table and the `ffs` database it reads the policy from. So nothing that reaches the accounts service, by any path, can create an account the policy does not allow.
+- The accounts database refuses the account itself. `fxa-policy` runs before the accounts service at every start, and installs a trigger on the accounts table and the `ffs` database it reads the policy from (the trigger is left as it is when it hasn't changed, else dropped and made again: see the [link guard's](#linking-a-login-to-an-existing-account) triggers, the same). So nothing that reaches the accounts service, by any path, can create an account the policy does not allow.
 - So that people see why, the admin UI also answers sign-up requests itself. Your reverse proxy sends `POST /v1/account/create` of the accounts API host name to `ADMIN_GATE_EXPORT_PORT` (`127.0.0.1:8091`), see [Host names and ports](reverse-proxy.md#host-names-and-ports). Refused sign-ups then show "The request was blocked for security reasons" instead of "Unexpected error".
 - The policy itself lives in the accounts database (`ffs.settings` and `ffs.signup_allowlist`), not in `.env`. Both `.env` and the admin UI's page write it there.
 
@@ -158,17 +158,17 @@ The page itself (the allowlist, removing entries): [Sign-ups](admin/accounts.md#
 
 ## Third-party sign-in
 
-Mozilla's accounts let people sign in with another provider: "Continue with Google" and "Continue with Apple". Self-hosted, those two can't work, because they need Mozilla's own clients at Google and Apple. Signing in with your own OpenID Connect provider (Keycloak, for example) isn't available yet: it needs a change to the accounts service.
+Mozilla's accounts let people sign in with another provider: "Continue with Google" and "Continue with Apple". Self-hosted, those two can't work: the stack has no settings for a Google or Apple client of your own, and the accounts pages send people to Mozilla's, which don't accept a self-hosted server. Signing in with your own OpenID Connect provider (Keycloak, for example) isn't available yet: it needs a change to the accounts service.
 
 ### The buttons
 
-The accounts pages of release v1.350.0 show both buttons whatever the settings, and they can't work. The stack sets `GOOGLE_AUTH_ENABLED=false` and `APPLE_AUTH_ENABLED=false` for the accounts pages (compose, the Quadlets and the chart). They take effect once our accounts images carry the upstream fix that makes the pages follow them (mozilla/fxa `third-party-auth-flags`, [Upstream patches](reference/images.md#upstream-patches)): the buttons are gone then, with the "or" above them.
+The accounts pages of release v1.350.0 show both buttons whatever the settings, and they can't work. The stack sets `GOOGLE_AUTH_ENABLED=false` and `APPLE_AUTH_ENABLED=false` for the accounts pages (compose, the Quadlets and the chart), with no setting to change them: with nothing to make them work, there is nothing to turn on. On v1.350.0 they change nothing (the pages read both as text, so `false` counts as on). They take effect once our accounts images carry the upstream fix that makes the pages follow them (mozilla/fxa `third-party-auth-flags`, pinned in `upstream-patches.yml`, see [Upstream patches](reference/images.md#upstream-patches)): the buttons are gone then, with the "or" above them.
 
 ### Linking a login to an existing account
 
-When someone signs in with a provider and their email already has an account, the accounts service links that login to the account. It doesn't ask for the account's password or second step first, and sends a "New account linked" email afterwards. Whoever controls that email at the provider then gets into the account: its settings, its devices, and the sites that sign in with it (the admin UI too, if that email is an admin). They don't get the Sync data, which is encrypted with a key that comes from the password.
+When someone signs in with a provider and their email already has an account, the accounts service links that login to the account by the email alone. It doesn't ask for the account's password, and sends a "New account linked" email afterwards. From then on that login signs in to the account. With two-step authentication on, the session still asks for the code before it can be used. Without it, the session can use the account's settings, its devices and the sites that sign in with it (the admin UI too, if that email is an admin), but not its Sync data, which is encrypted with a key that comes from the password.
 
-So the accounts database refuses that link, whichever provider it comes from:
+The stack can't be reached this way today: its only providers are Google and Apple, which can't work self-hosted. This is hardening for when you can add a provider of your own. So by default the accounts database refuses that link, whichever provider it comes from:
 
 | `FXA_SSO_LINK_EXISTING` | Helm | A login linked to an account that has a password |
 |---|---|---|
@@ -176,10 +176,32 @@ So the accounts database refuses that link, whichever provider it comes from:
 | `allow` | `fxa.sso.linkExisting: allow` | linked by the email alone, as Mozilla's accounts do |
 
 - What is refused: a new link to an account whose password is set. A first sign-in with a provider still works: the accounts service creates the account without a password, then links it.
-- What isn't: an account that has no password yet, made by an earlier sign-in with a provider, can still be linked to another login with the same email, and whoever does so can set its password. Only trust a provider whose users can't choose or change their email.
-- How: `fxa-policy` installs a trigger on the accounts' linked-accounts table (`fxa.ffs_link_guard`) at every start, and drops it with `allow`. Any other value stops `fxa-policy` with an error that names the setting. It works the same with [ADMIN_ACCESS_EXTERNAL](admin/accounts.md#access-managed-elsewhere).
-- What the person sees: the accounts service answers "Unexpected error" (500, errno 999), and the accounts pages go back to "Enter your email" without a message, as for a sign-up the [policy](#who-can-sign-up) refuses through a provider. Nothing is changed and no email is sent. The database's error, which the accounts service gets, names the setting: `Third-party sign-in refused: the account has a password (FXA_SSO_LINK_EXISTING=refuse)`. A better message would need a change to the accounts pages.
+- An account made with a password whose email was never confirmed counts as one with a password: the first sign-in with a provider for that email is refused, so the login isn't linked to an account someone else may have made. If that account isn't theirs, delete it (in the admin UI, the accounts marked `unconfirmed`, then [Delete an account](admin/accounts.md#delete-an-account)), and their next sign-in with the provider makes a new account.
+- What isn't refused: an account that has no password yet, made by an earlier sign-in with a provider, can still be linked to another login with the same email, and whoever does so can set its password. Only trust a provider whose users can't choose or change their email.
+- A link made while the account had no password keeps working after a password is set: the accounts service finds that login's own link and adds none. The same goes for links made with `allow`, or before this release. [Links to an account with a password](#links-to-an-account-with-a-password) says how to find and remove them.
+- How: `fxa-policy` installs two triggers on the accounts' linked-accounts table at every start: `fxa.ffs_link_guard` for a new link, and `fxa.ffs_link_guard_update` for a link moved to another account (should a later release of the accounts service re-link with an update). With `allow` it drops them. Any other value stops `fxa-policy` with an error that names the setting. It works the same with [ADMIN_ACCESS_EXTERNAL](admin/accounts.md#access-managed-elsewhere).
+- When the triggers are already as this release makes them, `fxa-policy` leaves them alone. When they change (a release with a new definition, another policy user, `allow` back to `refuse`), it drops and makes them again, as it does the [sign-up policy's](#who-can-sign-up) trigger: if `fxa-auth` takes a third-party sign-in in those few milliseconds, its link isn't checked. Two `fxa-policy` runs at that moment can make one stop with "Trigger already exists": run it again.
+- What the person sees: the accounts service answers "Unexpected error" (500, errno 999). Nothing is changed and no email is sent. Its log has only the request's summary (`request.summary`, status 500, errno 999, path `/v1/linked_account/login`): the database's error, which names the setting (`Third-party sign-in refused: the account has a password (FXA_SSO_LINK_EXISTING=refuse)`), is logged at its trace level only. The accounts pages of release v1.350.0 then go back to "Enter your email" without a message (their third-party callback page does so for any error), as for a sign-up the [policy](#who-can-sign-up) refuses through a provider. A better message would need a change to the accounts pages.
 - The accounts settings have no way to connect a provider to an account, only to unlink one. To let someone who already has a password sign in with a provider, set `allow` for the time it takes. With `allow`, every account is only as safe as the provider's emails.
+- The admin UI shows what the accounts database has: the Configuration page's Third-party sign-in row (`refuse`, `allow`, or incomplete when one trigger is missing), and a line in [Needs attention](admin/monitoring.md#needs-attention) while it isn't `refuse`.
+
+#### Links to an account with a password
+
+These sign in without the password (with two-step authentication on, they still ask for the code). The admin UI doesn't list linked logins. To find them, as the database's administrator:
+
+```sql
+SELECT HEX(l.uid) AS uid, a.email, l.providerId, l.id AS login, FROM_UNIXTIME(l.authAt / 1000) AS last_used
+  FROM fxa.linkedAccounts l JOIN fxa.accounts a ON a.uid = l.uid
+  WHERE a.verifierSetAt > 0;
+```
+
+`providerId` is the provider: 1 Google, 2 Apple. The owner can remove one in the account settings (Linked Accounts, Unlink). Or delete the row, with the uid and the provider of the query:
+
+```sql
+DELETE FROM fxa.linkedAccounts WHERE uid = UNHEX('<uid>') AND providerId = <providerId>;
+```
+
+The owner then signs in with their password. A new sign-in with that provider is refused, while `FXA_SSO_LINK_EXISTING` is `refuse`.
 
 ## Security history
 
