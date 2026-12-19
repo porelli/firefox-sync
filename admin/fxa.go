@@ -136,6 +136,29 @@ func setMaxAccounts(ctx context.Context, db *sql.DB, value string, replace bool)
 	return err
 }
 
+// The link guard (FXA_SSO_LINK_EXISTING, docs/accounts.md#linking-a-login-to-an-existing-account)
+// as the accounts database has it: both triggers (refuse), none (allow), or one only
+const (
+	linkGuardOn      = "refuse"
+	linkGuardOff     = "allow"
+	linkGuardPartial = "partial"
+)
+
+// LinkGuard: the state of the link guard, from fxa-policy's function ffs.link_guard_triggers
+func (f *FxaDB) LinkGuard(ctx context.Context) (string, error) {
+	var n int
+	if err := f.db.QueryRowContext(ctx, "SELECT ffs.link_guard_triggers()").Scan(&n); err != nil {
+		return "", err
+	}
+	switch n {
+	case 2:
+		return linkGuardOn, nil
+	case 0:
+		return linkGuardOff, nil
+	}
+	return linkGuardPartial, nil
+}
+
 func (f *FxaDB) Policy(ctx context.Context) (*SignupPolicy, error) {
 	p := &SignupPolicy{}
 	if err := f.db.QueryRowContext(ctx, "SELECT value FROM ffs.settings WHERE name = 'signups'").Scan(&p.Mode); err != nil {

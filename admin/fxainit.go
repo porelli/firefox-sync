@@ -654,27 +654,55 @@ var externalOnlySQL = map[string]string{
 // FXA_SSO_LINK_EXISTING (docs/accounts.md#third-party-sign-in): whether a third-party login (an
 // OpenID Connect provider, Google, Apple: any providerId) may be linked to an account that has a
 // password. FxA links one by the email it brings, without asking for the password: with refuse
-// (the default) the accounts database refuses that link (linkGuardCreate). allow: today's FxA
+// (the default) the accounts database refuses that link (linkGuardCreate, linkGuardUpdate).
+// allow: today's FxA
 const (
-	linkExistingRefuse = "refuse"
-	linkExistingAllow  = "allow"
-	linkGuardTrigger   = "fxa.ffs_link_guard"
-	// the auth server answers the SIGNAL with an unexpected error (500, errno 999): this text
-	// is in its log, the pages show none of it
+	linkExistingRefuse     = "refuse"
+	linkExistingAllow      = "allow"
+	linkGuardTrigger       = "fxa.ffs_link_guard"
+	linkGuardUpdateTrigger = "fxa.ffs_link_guard_update"
+	// what the admin UI reads (FxaDB.LinkGuard): how many of the two triggers are there
+	linkGuardFunction = "ffs.link_guard_triggers"
+	// the auth server answers the SIGNAL with an unexpected error (500, errno 999), and logs
+	// this text at its trace level only (its request.summary says 500 and 999); the pages show
+	// none of it. A client of the database (tests/e2e-fxa.sh) gets it
 	errLinkRefused = "Third-party sign-in refused: the account has a password (FXA_SSO_LINK_EXISTING=refuse)"
+	// the account the row would link has a password set
+	linkGuardCheck = "EXISTS (SELECT 1 FROM fxa.accounts WHERE uid = NEW.uid AND verifierSetAt > 0)"
 )
 
-// linkGuardCreate: fxa.linkedAccounts gets a row when a third-party login is linked, and only
-// then (FxA's createLinkedAccount). A new third-party login creates its account first, with
-// no password (verifierSetAt 0), then links it: that one passes, and so does an account still
-// without a password. An account whose password is set (verifierSetAt > 0) is refused, whatever
-// the provider. A refused link leaves the account as it was: FxA inserts nothing before it
+// linkGuardCreate: FxA v1.350.0 writes fxa.linkedAccounts with a plain INSERT when a
+// third-party login is linked (createLinkedAccount), and otherwise only deletes rows. A new
+// third-party login creates its account first, with no password (verifierSetAt 0), then links
+// it: that one passes, and so does an account still without a password. An account whose
+// password is set (verifierSetAt > 0) is refused, whatever the provider. A refused link leaves
+// the account as it was: FxA inserts nothing before it. INSERT IGNORE, REPLACE and INSERT ...
+// SELECT fire it too
 var linkGuardCreate = `CREATE TRIGGER ` + linkGuardTrigger + ` BEFORE INSERT ON fxa.linkedAccounts FOR EACH ROW
 	BEGIN
-		IF EXISTS (SELECT 1 FROM fxa.accounts WHERE uid = NEW.uid AND verifierSetAt > 0) THEN
+		IF ` + linkGuardCheck + ` THEN
 			SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '` + errLinkRefused + `';
 		END IF;
 	END`
+
+// linkGuardUpdate: the same for a row moved to another account, should a later FxA re-link
+// with an UPDATE or an INSERT ... ON DUPLICATE KEY UPDATE (which passes the insert trigger
+// with the old account, then updates). A row that keeps its account (authAt, enabled) passes
+var linkGuardUpdate = `CREATE TRIGGER ` + linkGuardUpdateTrigger + ` BEFORE UPDATE ON fxa.linkedAccounts FOR EACH ROW
+	BEGIN
+		IF NEW.uid <> OLD.uid AND ` + linkGuardCheck + ` THEN
+			SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '` + errLinkRefused + `';
+		END IF;
+	END`
+
+// linkGuardFunctionCreate: the two triggers as the admin UI sees them (it has no TRIGGER grant,
+// which information_schema.TRIGGERS asks for): a function, run as its definer. Not a view: MySQL
+// filters information_schema in a DEFINER view by the invoker's privileges (none for ffs_admin)
+var linkGuardFunctionCreate = `CREATE FUNCTION ` + linkGuardFunction + `() RETURNS INT
+	READS SQL DATA
+	SQL SECURITY DEFINER
+	RETURN (SELECT COUNT(*) FROM information_schema.TRIGGERS
+		WHERE TRIGGER_SCHEMA = 'fxa' AND EVENT_OBJECT_TABLE = 'linkedAccounts' AND TRIGGER_NAME IN ('ffs_link_guard', 'ffs_link_guard_update'))`
 
 // parseLinkExisting: FXA_SSO_LINK_EXISTING, refuse when empty
 func parseLinkExisting(value string) (string, error) {
@@ -687,13 +715,56 @@ func parseLinkExisting(value string) (string, error) {
 	return "", fmt.Errorf("FXA_SSO_LINK_EXISTING=%q is not valid: refuse (the default: no third-party login linked to an account that has a password) or allow", value)
 }
 
-// linkGuardSQL: the trigger dropped at every start, and made again with refuse
+// linkGuardSQL: the triggers dropped and made again with refuse (left as they are when they
+// already match: unchangedTrigger), dropped with allow; the admin UI's function in both
 func linkGuardSQL(mode string) []string {
 	stmts := []string{"DROP TRIGGER IF EXISTS " + linkGuardTrigger}
 	if mode == linkExistingRefuse {
 		stmts = append(stmts, linkGuardCreate)
 	}
-	return stmts
+	stmts = append(stmts, "DROP TRIGGER IF EXISTS "+linkGuardUpdateTrigger)
+	if mode == linkExistingRefuse {
+		stmts = append(stmts, linkGuardUpdate)
+	}
+	return append(stmts, "DROP FUNCTION IF EXISTS "+linkGuardFunction, linkGuardFunctionCreate)
+}
+
+// triggerDef: a CREATE TRIGGER of these statements, as information_schema.TRIGGERS has it
+type triggerDef struct {
+	schema, name, timing, event, table, body string
+}
+
+var triggerHeader = regexp.MustCompile(`^CREATE TRIGGER (\w+)\.(\w+) (BEFORE|AFTER) (INSERT|UPDATE|DELETE) ON (\w+)\.(\w+) FOR EACH ROW\n`)
+
+// replacedTrigger: the trigger stmts[i] drops and stmts[i+1] makes again (a DROP TRIGGER IF
+// EXISTS, then the CREATE TRIGGER of the same name), false for anything else
+func replacedTrigger(stmts []string, i int) (triggerDef, bool) {
+	if i+1 >= len(stmts) {
+		return triggerDef{}, false
+	}
+	m := triggerHeader.FindStringSubmatch(stmts[i+1])
+	if m == nil || m[1] != m[5] || stmts[i] != "DROP TRIGGER IF EXISTS "+m[1]+"."+m[2] {
+		return triggerDef{}, false
+	}
+	return triggerDef{schema: m[1], name: m[2], timing: m[3], event: m[4], table: m[6], body: strings.TrimSpace(stmts[i+1][len(m[0]):])}, true
+}
+
+// unchangedTrigger: the trigger is there as t makes it, by this user (the DEFINER a CREATE
+// would give it). fxa-policy then leaves it alone: no moment without it while fxa-auth serves,
+// and no "already exists" when two run at once. Changed (a new release, another user): dropped
+// and made again, a few milliseconds without it (docs/accounts.md#linking-a-login-to-an-existing-account)
+func unchangedTrigger(ctx context.Context, db *sql.DB, t triggerDef) (bool, error) {
+	var timing, event, table, body, definer, user string
+	err := db.QueryRowContext(ctx, `SELECT ACTION_TIMING, EVENT_MANIPULATION, EVENT_OBJECT_TABLE, ACTION_STATEMENT, DEFINER, CURRENT_USER()
+		FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ? AND EVENT_OBJECT_SCHEMA = ?`, t.schema, t.name, t.schema).
+		Scan(&timing, &event, &table, &body, &definer, &user)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return timing == t.timing && event == t.event && table == t.table && strings.TrimSpace(body) == t.body && definer == user, nil
 }
 
 // fxaStartSQL: what fxa-policy installs, as ADMIN_ACCESS_EXTERNAL and FXA_SSO_LINK_EXISTING say
@@ -746,6 +817,7 @@ var fxaAdminGrants = []string{
 	// the access tokens to revoke in Redis: read, and the rows done deleted
 	"GRANT SELECT, DELETE ON " + revocationsTable + " TO 'ffs_admin'@'%'",
 	"GRANT EXECUTE ON FUNCTION ffs.signup_allowed TO 'ffs_admin'@'%'",
+	"GRANT EXECUTE ON FUNCTION " + linkGuardFunction + " TO 'ffs_admin'@'%'",
 	"GRANT EXECUTE ON FUNCTION ffs.signup_refusal TO 'ffs_admin'@'%'",
 	"GRANT EXECUTE ON PROCEDURE ffs.sign_out_session TO 'ffs_admin'@'%'",
 	"GRANT EXECUTE ON PROCEDURE ffs.sign_out_device TO 'ffs_admin'@'%'",
@@ -967,7 +1039,18 @@ func fxaInit(ctx context.Context) error {
 		stmts = policySQL(stmts, missing)
 	}
 
-	for _, stmt := range stmts {
+	for i := 0; i < len(stmts); i++ {
+		stmt := stmts[i]
+		if t, ok := replacedTrigger(stmts, i); ok {
+			same, err := unchangedTrigger(ctx, db, t)
+			if err != nil {
+				return fmt.Errorf("%s.%s: %w", t.schema, t.name, err)
+			}
+			if same {
+				i++ // its DROP and CREATE
+				continue
+			}
+		}
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("%s: %w", strings.SplitN(stmt, "\n", 2)[0], err)
 		}

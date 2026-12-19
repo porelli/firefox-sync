@@ -49,6 +49,8 @@ type fakeFxa struct {
 	accountCount          int64
 	// as a tokenserver database (with nodes set): the accounts using Sync
 	syncUsers int64
+	// the triggers of the link guard (ffs.link_guard_triggers()): 2 when nil
+	linkTriggers *int64
 }
 
 const (
@@ -184,6 +186,12 @@ func (c *fakeConn) QueryContext(_ context.Context, query string, args []driver.N
 		c.f.mu.Lock()
 		defer c.f.mu.Unlock()
 		return &fakeRows{cols: []string{"id", "node", "capacity", "load", "available", "downed", "backoff"}, rows: append([][]driver.Value(nil), c.f.nodes...)}, nil
+	case query == "SELECT ffs.link_guard_triggers()":
+		n := int64(2)
+		if c.f.linkTriggers != nil {
+			n = *c.f.linkTriggers
+		}
+		return &fakeRows{cols: []string{"triggers"}, rows: [][]driver.Value{{n}}}, nil
 	case strings.Contains(query, "FROM ffs.settings WHERE name = 'signups'"):
 		mode := c.f.mode
 		if mode == "" {

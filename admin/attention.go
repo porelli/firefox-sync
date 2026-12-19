@@ -57,6 +57,8 @@ type attentionInput struct {
 	// ADMIN_ACCESS_EXTERNAL: no line that asks to change who may come in (raise a limit,
 	// approve an account): that is another system's (access.go)
 	external bool
+	// the link guard (FxaDB.LinkGuard), "" when not read
+	linkGuard string
 }
 
 // nearMaxUsers: 90% of max users or more are taken, full too (0: no new account at all,
@@ -222,6 +224,14 @@ func needsAttention(in attentionInput) []attention {
 			sort.Strings(uids)
 			add(accountsLink(uids, "inactive-devices", "#devices"), "Devices", "%s of %s not used for %d days (ADMIN_STALE_DAYS): sign them out if they are gone.",
 				plural(devices, "device"), plural(len(uids), "account"), in.staleDays)
+		}
+		switch in.linkGuard {
+		case linkGuardOff:
+			add("/config#accounts", "Configuration", "Third-party logins are linked to the account of their email even when it has a password, without asking for it (%s=allow). Set refuse again once the logins you wanted are linked.",
+				in.deployment.valueName("FXA_SSO_LINK_EXISTING"))
+		case linkGuardPartial:
+			add("/config#accounts", "Configuration", "The link guard of the accounts database is incomplete (one of its two triggers on fxa.linkedAccounts): install it again, %s.",
+				in.deployment.startPolicy())
 		}
 		if last := in.pruneLastRan; last.IsZero() || in.now.Sub(last) > pruneLate {
 			add("/activity#maintenance", "Maintenance", "The accounts database was not pruned for 2 days (last: %s).", whenIn(last, adminZone))

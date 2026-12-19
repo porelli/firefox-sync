@@ -163,6 +163,17 @@ func dotenvName(name string) string {
 	return name
 }
 
+// linkGuardValue: the row of FXA_SSO_LINK_EXISTING, from the triggers in the accounts database
+func linkGuardValue(guard string, d deployment) string {
+	switch guard {
+	case linkGuardOn:
+		return "refuse: never linked to an account that has a password"
+	case linkGuardOff:
+		return "allow: linked to the account of the email, password or not, without asking for it"
+	}
+	return "incomplete (one of the two triggers): install it again, " + d.startPolicy()
+}
+
 // fact: a row of what the admin UI found (the databases, the other settings), from vars
 func fact(label, value, note string, vars ...string) configRow {
 	return configRow{Setting: label, Value: value, Vars: vars, Note: note, Fact: true}
@@ -466,6 +477,13 @@ func (a *App) configPage(w http.ResponseWriter, r *http.Request, s *session) {
 				note = "in the database: from your values when changed there (on the next start of the auth pod: helm upgrade, or " + k.RestartFxa() + "), otherwise as set on the overview"
 			}
 			accounts.Rows = append(accounts.Rows, fact("Sign-ups", describePolicy(policy), note, "FXA_SIGNUPS", "FXA_SIGNUP_ALLOWLIST"))
+		}
+		if guard, err := a.fxa.LinkGuard(ctx); err != nil {
+			errs = append(errs, "Third-party sign-in: "+err.Error())
+		} else {
+			accounts.Rows = append(accounts.Rows, fact("Third-party sign-in", linkGuardValue(guard, a.deployment),
+				"a login with another provider, for an email whose account has a password, as the accounts database has it (set again at every start of the accounts): docs/accounts.md#linking-a-login-to-an-existing-account",
+				"FXA_SSO_LINK_EXISTING"))
 		}
 		accounts.Rows = append(accounts.Rows,
 			setting("Client IP address", "FXA_CLIENT_ADDRESS_DEPTH", "", "2", "the position in X-Forwarded-For of the rate limits: 2 for one reverse proxy"),

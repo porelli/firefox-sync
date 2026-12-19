@@ -772,6 +772,9 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, s *session) {
 			errs = append(errs, "Accounts pruning: "+err.Error())
 		}
 		data["PruneLastRan"], data["UnconfirmedDays"] = in.pruneLastRan, a.unconfirmedDays
+		if in.linkGuard, err = a.fxa.LinkGuard(ctx); err != nil {
+			errs = append(errs, "Third-party sign-in: "+err.Error())
+		}
 	}
 	data["Attention"] = needsAttention(in)
 	// who may come in, when restricted on purpose: the badges of the summary

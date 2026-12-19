@@ -129,6 +129,15 @@ func (d deployment) startInit() string {
 	return "docker compose up -d (or restart the Quadlets)"
 }
 
+// startPolicy: how the sign-up policy (fxa-policy, the auth pod's init container policy) runs
+// again: it installs the sign-up policy and the link guard
+func (d deployment) startPolicy() string {
+	if d.Kubernetes() != nil {
+		return d.RestartFxa()
+	}
+	return "docker compose run --rm fxa-policy (or systemctl --user restart firefox-sync-fxa-policy.service)"
+}
+
 // name: what the configuration page says it runs with
 func (d deployment) name() string {
 	switch d.kind {
@@ -203,7 +212,7 @@ func (d deployment) gateHint() string {
 // chartValues: the values of the chart that set the accounts' variables (of .env in compose)
 var chartValues = map[string]string{
 	"FXA_SIGNUPS": "fxa.signups", "FXA_SIGNUP_ALLOWLIST": "fxa.signupAllowlist", "FXA_MAX_ACCOUNTS": "fxa.maxAccounts",
-	"FXA_ACCOUNT_EVENTS": "fxa.accountEvents", "FXA_CLIENT_ADDRESS_DEPTH": "fxa.clientAddressDepth",
+	"FXA_SSO_LINK_EXISTING": "fxa.sso.linkExisting", "FXA_ACCOUNT_EVENTS": "fxa.accountEvents", "FXA_CLIENT_ADDRESS_DEPTH": "fxa.clientAddressDepth",
 	"FXA_ACCESS_TOKEN_LIFETIME": "fxa.accessTokenLifetime", "FXA_CONTENT_URL": "fxa.contentUrl", "FXA_AUTH_URL": "fxa.authUrl",
 	"FXA_PROFILE_URL": "fxa.profileUrl", "FXA_PAIRING_URL": "fxa.pairing.url", "FXA_DB": "fxa.database.backend",
 	"FXA_MYSQL_HOST": "fxa.database.external.host", "FXA_MYSQL_PORT": "fxa.database.external.port",
