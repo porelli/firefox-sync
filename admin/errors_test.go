@@ -112,7 +112,7 @@ func TestClassifyError(t *testing.T) {
 		"syncstorage.storage.conflict":                           {storageService, "503", "conflicting writes"},
 		"syncstorage.tokenserver.storage.pool.timeout":           {tokenService, "503", "database pool timeout"},
 		"syncstorage.tokenserver.storage.sql.error.diesel_query": {tokenService, "500", "database: diesel query"},
-		"syncstorage.tokenserver.jwt.error.invalid_key":          {tokenService, "401", "OAuth token: invalid key"},
+		"syncstorage.jwt.error.invalid_key":                      {tokenService, "", "OAuth token checked locally, then by the accounts server: invalid key"},
 		"syncstorage.tokenserver.request.error.oauth":            {tokenService, "4xx", "OAuth token refused"},
 		"syncstorage.error.rejectua":                             {storageService, "503", "Firefox version refused"},
 		"syncstorage.request.error.something_new":                {storageService, "4xx", "something new"},
@@ -218,7 +218,7 @@ func TestWatchErrorRate(t *testing.T) {
 	now := time.Now()
 	var rows [][]driver.Value
 	fake := &fakeFxa{answer: func(query string, _ []driver.Value) *fakeRows {
-		if strings.Contains(query, "FROM ffs_metrics WHERE minute >= ?") && strings.Contains(query, "IN ('syncstorage.token_verification', 'syncstorage.token_creation', 'ffs.tokens_refused', 'ffs.health_checks')") && !strings.Contains(query, "token_%") {
+		if strings.Contains(query, "FROM ffs_metrics WHERE minute >= ?") && strings.Contains(query, "IN ('syncstorage.token_verification', 'syncstorage.token_creation', 'ffs.tokens_refused', 'ffs.health_checks', 'ffs.token_requests')") && !strings.Contains(query, "token_%") {
 			return metricRows(append([][]driver.Value(nil), rows...), false)
 		}
 		return nil
@@ -325,7 +325,7 @@ func TestActivityErrorsByKind(t *testing.T) {
 		`<tr data-metric="syncstorage.request.validate.bad_bso_body"><td>invalid request: bad bso body</td><td>400</td><td>Sync storage</td><td>2</td>`,
 		`<tr data-metric="tokens refused"><td>tokens refused</td><td>401, 500, 503</td><td>Tokenserver</td><td>1</td>`,
 		`<tr data-metric="syncstorage.tokenserver.request.error.oauth"><td>OAuth token refused</td><td>4xx</td><td>Tokenserver</td><td>1</td>`,
-		"<code>syncstorage.tokenserver.request.error.oauth</code> <span class=\"hint\">the tokenserver's own count: in the tokens refused, not counted again</span>",
+		"<code>syncstorage.tokenserver.request.error.oauth</code> <span class=\"hint\">the tokenserver's own count by kind: overlaps the tokens refused, not added to the errors, need not add up</span>",
 		// the charts: 10 requests served, 6 errors (the token refused with them, once)
 		"Sync requests <strong>10</strong>", "Errors <strong>6</strong>",
 		`id="error-rate">Not checked yet. An alert from 10% of the requests and 20 errors in 15 minutes`,
@@ -336,27 +336,40 @@ func TestActivityErrorsByKind(t *testing.T) {
 	}
 }
 
-// syncstorage-rs 0.26 (mozilla-services/syncstorage-rs#2821, #2823): a token refused after
-// its verification is also counted by the tokenserver, from its own socket and buffer.
-// The datagrams as its source sends them: the verification from the Sync server's socket,
-// the error and the tokenserver pool's gauges (every 10 s, #2803) from the tokenserver's.
-// One token refused is one error, in one request; the tokenserver's rows are its breakdown
+// syncstorage-rs 0.26: the datagrams as its source sends them. From the Sync server's socket
+// (sync:1) the verifications, the tokens issued, jwt.error.* (the verifier gets the request's
+// metrics, mozilla-services/syncstorage-rs's extractors.rs) and the timer of every request
+// (route, method, status); from the tokenserver's (sync:2, #2821, #2823) its own error
+// counts, sent with its pool's gauges (every 10 s, #2803). Every failed token request is
+// counted once, in the tokens refused, by its timer: also the one without a token (no
+// verification), and the 500 of max users full (no error metric). The tokenserver's rows are
+// apart, jwt.error.* is a verification attempt (that token was then accepted)
 func TestTokenserverErrorsAreTheTokensRefused(t *testing.T) {
 	now := time.Unix(0, 0)
 	r := &Recorder{current: map[string]*metric{}, cumulative: map[string]*metric{}, clock: func() time.Time { return now }}
 	gauges := "syncstorage.tokenserver.storage.pool.connections.active:0|g\nsyncstorage.tokenserver.storage.pool.connections.idle:1|g\n" +
 		"syncstorage.tokenserver.blocking_threadpool.queued:0|g\nsyncstorage.tokenserver.blocking_threadpool.active:0|g\n"
+	timer := func(status string) string {
+		return "syncstorage.request.duration:3|ms|#route:/1.0/{application}/{version},method:GET,status:" + status + "\n"
+	}
+	const verified, issued = "syncstorage.token_verification:1|ms|#token_type:OAuth\n", "syncstorage.token_creation:0|ms|#token_type:OAuth\n"
 	for _, p := range []struct{ sender, packet string }{
-		// two token requests: one gets its token, one an older generation (401)
-		{"sync:1", "syncstorage.token_verification:1|ms|#token_type:OAuth\nsyncstorage.token_creation:0|ms|#token_type:OAuth\n" +
-			"syncstorage.token_verification:1|ms|#token_type:OAuth\nsyncstorage.request.get_collections:1|c|#tokenserver_origin:rust"},
-		{"sync:2", "syncstorage.tokenserver.storage.get_users:0|ms\nsyncstorage.tokenserver.request.error.oauth:1|c\n" + gauges},
-		// a JWT the local check refused: the tokenserver then asks FxA
-		{"sync:2", "syncstorage.tokenserver.jwt.error.decoding_error:1|c\n" + gauges},
+		// a token issued; an older generation (401); no Authorization header (401, refused
+		// before the verification)
+		{"sync:1", verified + issued + timer("200") + verified + timer("401") + timer("401") +
+			"syncstorage.request.get_collections:1|c|#tokenserver_origin:rust\n" +
+			"syncstorage.request.duration:2|ms|#route:/1.5/{uid}/info/collections,method:GET,status:200"},
+		{"sync:2", "syncstorage.tokenserver.storage.get_users:0|ms\nsyncstorage.tokenserver.request.error.oauth:1|c\n" +
+			"syncstorage.tokenserver.request.error.oauth:1|c\n" + gauges},
+		// max users full: a 500 the tokenserver reports, no error metric; a token the local
+		// check cannot decode, which the accounts server then accepts
+		{"sync:1", verified + timer("500") + verified + "syncstorage.jwt.error.decoding_error:1|c\n" + issued + timer("200")},
+		{"sync:2", gauges},
 	} {
 		now = now.Add(time.Second)
 		r.receive(p.sender, p.packet)
 	}
+	// a minute later: nothing left to pair
 	now = now.Add(time.Minute)
 	r.receive("sync:1", "syncstorage.request.get_collections:1|c")
 	tally := newErrorTally()
@@ -368,21 +381,38 @@ func TestTokenserverErrorsAreTheTokensRefused(t *testing.T) {
 		got[row.Metric+"|"+row.Kind] = row
 	}
 	for key, want := range map[string]ErrorRow{
-		"|tokens refused": {errorKind: errorKind{tokenService, "401, 500, 503", ""}, Count: 1},
-		"syncstorage.tokenserver.request.error.oauth|OAuth token refused":              {errorKind: errorKind{tokenService, "4xx", ""}, Count: 1, OfRefused: true},
-		"syncstorage.tokenserver.jwt.error.decoding_error|OAuth token: decoding error": {errorKind: errorKind{tokenService, "401", ""}, Count: 1, OfRefused: true},
+		// the statuses of the span
+		"|tokens refused": {errorKind: errorKind{tokenService, "401, 500", ""}, Count: 3},
+		"syncstorage.tokenserver.request.error.oauth|OAuth token refused":                                               {errorKind: errorKind{tokenService, "4xx", ""}, Count: 2, OfRefused: true},
+		"syncstorage.jwt.error.decoding_error|OAuth token checked locally, then by the accounts server: decoding error": {errorKind: errorKind{tokenService, "", ""}, Count: 1, Attempt: true},
 	} {
 		row, ok := got[key]
-		if !ok || row.Count != want.Count || row.Service != want.Service || row.Status != want.Status || row.OfRefused != want.OfRefused {
+		if !ok || row.Count != want.Count || row.Service != want.Service || row.Status != want.Status || row.OfRefused != want.OfRefused || row.Attempt != want.Attempt {
 			t.Errorf("%s: %+v, want %+v", key, row, want)
 		}
 	}
 	if len(got) != 3 {
 		t.Errorf("other kinds: %+v", got)
 	}
-	// one error, of the two token requests and the two served by the storage API
-	if tr := tally.Traffic(); tr.Errors != 1 || tr.Requests != 4 {
+	// three errors: of the five token requests (by their timers) and the two of the storage API
+	if tr := tally.Traffic(); tr.Errors != 3 || tr.Requests != 7 {
 		t.Errorf("traffic %+v", tr)
+	}
+	// the request without a token, alone: one error of one request
+	r = &Recorder{current: map[string]*metric{}, cumulative: map[string]*metric{}, clock: func() time.Time { return now }}
+	r.receive("sync:1", timer("401"))
+	r.receive("sync:2", "syncstorage.tokenserver.request.error.oauth:1|c\n"+gauges)
+	tally = newErrorTally()
+	for name, m := range r.current {
+		tally.add(60000, name, m.count)
+	}
+	if tr, rows := tally.Traffic(), tally.Rows(); tr.Errors != 1 || tr.Requests != 1 || len(rows) != 2 || rows[1].Kind != tokensRefused || rows[1].Status != "401" || !rows[0].OfRefused {
+		t.Errorf("no Authorization header: %+v %+v", tr, rows)
+	}
+	// a sender's line of the admin UI's own names: not taken
+	r.receive("sync:1", "ffs.token_requests:5|c\nffs.tokens_refused.401:5|c\nffs.tokens_refused:5|c")
+	if r.current[tokenRequestsMetric].count != 1 || r.current[tokensRefusedStatusMetric+"401"].count != 1 {
+		t.Errorf("own names taken from a sender: %+v", r.current)
 	}
 	// the chart of the errors: neither of the tokenserver's
 	for _, name := range []string{"syncstorage.tokenserver.request.error.oauth", "syncstorage.tokenserver.request.error.resource_unavailable",

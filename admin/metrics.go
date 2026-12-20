@@ -190,8 +190,8 @@ func (r *Recorder) receive(sender, packet string) {
 	own := false
 	for _, line := range strings.Split(packet, "\n") {
 		name, rest, ok := strings.Cut(strings.TrimSpace(line), ":")
-		// tokensRefusedMetric and healthChecksMetric are the admin UI's own, never a sender's
-		if !ok || !metricName.MatchString(name) || name == tokensRefusedMetric || name == healthChecksMetric {
+		// the admin UI's own counts (ownMetric), never a sender's
+		if !ok || !metricName.MatchString(name) || ownMetric(name) {
 			continue
 		}
 		if service, _, ok := statsdLabel(name); ok && service == storageService {
@@ -206,9 +206,15 @@ func (r *Recorder) receive(sender, packet string) {
 			continue
 		}
 		r.tokenLine(tokens, name, now)
-		// the timer of every request: those of the health checks counted apart
-		if _, op, ok := statsdLabel(name); ok && op == requestDuration && healthRoutes[statsdTag(fields[2:], "route")] {
-			r.currentMetric(healthChecksMetric).count++
+		// the timer of every request: those of the health checks counted apart, the token
+		// requests counted by their status
+		if _, op, ok := statsdLabel(name); ok && op == requestDuration {
+			switch route := statsdTag(fields[2:], "route"); {
+			case healthRoutes[route]:
+				r.currentMetric(healthChecksMetric).count++
+			case route == tokenRoute:
+				r.tokenRequest(tokens, statsdTag(fields[2:], "status"))
+			}
 		}
 		rate := 1.0
 		for _, f := range fields[2:] {
@@ -473,9 +479,9 @@ func (r *Recorder) Activity(ctx context.Context, since time.Time, bucket time.Du
 			}
 		}
 		tally.add(minute, name, count)
-		// the admin UI's own: in the errors (the tokens refused), in the error rate (the
-		// health checks), not statsd metrics
-		if name == tokensRefusedMetric || name == healthChecksMetric {
+		// the admin UI's own (ownMetric): in the errors (the tokens refused), in the error
+		// rate (the health checks, the token requests), not statsd metrics
+		if ownMetric(name) {
 			continue
 		}
 		t := totals[name]

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"time"
 )
 
@@ -41,6 +42,9 @@ type openToken struct {
 type tokenStream struct {
 	open []openToken
 	seen time.Time
+	// the sender times its requests (syncstorage-rs 0.24): its token requests are counted
+	// from their timers (tokenRequest), not paired
+	timed bool
 }
 
 // tokenStream of a sender, with r.mu held
@@ -73,6 +77,9 @@ func (r *Recorder) tokenStream(sender string, now time.Time) *tokenStream {
 // to age; a slow token that pays off a newer refused one instead leaves its own
 // verification open: one refused all the same, in the minute of the other
 func (r *Recorder) tokenLine(s *tokenStream, name string, now time.Time) {
+	if s.timed {
+		return
+	}
 	switch name {
 	case tokenVerified:
 		if len(s.open) >= maxOpenTokens {
@@ -84,6 +91,20 @@ func (r *Recorder) tokenLine(s *tokenStream, name string, now time.Time) {
 		if len(s.open) > 0 {
 			s.open = s.open[:len(s.open)-1]
 		}
+	}
+}
+
+// tokenRequest counts the timer of a token request (syncstorage.request.duration of
+// tokenRoute, sent when the request ends, whatever the outcome), with r.mu held: a token
+// request, and refused with a status of 400 and up. Exact, a request without a token too
+// (refused before its verification). The sender's verifications are no longer paired: the
+// one still open is this request's, which its timer counts
+func (r *Recorder) tokenRequest(s *tokenStream, status string) {
+	s.timed, s.open = true, nil
+	r.currentMetric(tokenRequestsMetric).count++
+	if code, err := strconv.Atoi(status); err == nil && code >= 400 {
+		r.currentMetric(tokensRefusedMetric).count++
+		r.currentMetric(tokensRefusedStatusMetric+strconv.Itoa(code)).count++
 	}
 }
 

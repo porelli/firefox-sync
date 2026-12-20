@@ -24,8 +24,13 @@ import (
 //     old token, an older generation or keys, a client state that does not fit),
 //     .request.error.resource_unavailable (503), .storage.pool.timeout. Not for what it
 //     reports (a 500: max users full, the allowlist, a database error). Before 0.26 the
-//     combined server counted only the storage API's errors. These are the tokens refused
-//     again (refusalDetail): a breakdown of them, not more errors
+//     combined server counted only the storage API's errors. The tokenserver's own count
+//     by kind (refusalDetail): overlaps the tokens refused, not added to the errors, and
+//     need not add up to them (its own datagrams, no 500s)
+//   - since 0.23 a counter when its local check of an OAuth token fails to decode it or
+//     finds no key (syncstorage.jwt.error.decoding_error, .invalid_key, from the Sync
+//     server's socket): it then asks the accounts server, which may accept the token. A
+//     verification attempt (verificationAttempt), no refusal
 //   - since 0.24 a timer per request, whatever it is (syncstorage.request.duration, tagged
 //     route, method, status): the health checks too (/__heartbeat__ of Docker's
 //     healthcheck every 30 s, of the admin UI every round, /__lbheartbeat__, /__version__).
@@ -34,19 +39,25 @@ import (
 //   - a timer per token request with an OAuth token (syncstorage.token_verification) and
 //     one per token issued (syncstorage.token_creation): the difference is the tokens
 //     refused (a bad or old token, an old generation or keys, a client state that does
-//     not fit, max users full, a database error). The recorder pairs them in the order
-//     they came (tokens.go) and keeps the refused ones (tokensRefusedMetric)
+//     not fit, max users full, a database error). Before 0.24 the recorder pairs them in
+//     the order they came (tokens.go) and keeps the refused ones (tokensRefusedMetric).
+//     From 0.24 it counts every token request from its timer instead
+//     (syncstorage.request.duration of tokenRoute: tokenRequestsMetric), a refused one by
+//     its status (400 and up: tokensRefusedMetric, and tokensRefusedStatusMetric<status>): exact,
+//     also a request with no token at all, which the tokenserver refuses before its
+//     verification
 
 const (
 	storageService = "Sync storage"
 	tokenService   = "Tokenserver"
-	// the kind of the tokens refused, counted as verification minus creation
+	// the kind of the tokens refused: token requests with an error status (0.24+), else
+	// verification minus creation
 	tokensRefused = "tokens refused"
-	// what Firefox got for them: the tokenserver's 401s (a bad or old token, older keys, a
-	// client state that does not fit), 500s (max users full, the allowlist, a database error)
-	// and 503s (its database unavailable, its pool timing out). Not from the statuses
-	// themselves: the 500s have no metric, and the tokenserver's error metrics cannot be paired
-	// with the verifications (refusalDetail)
+	// what Firefox got for them when the minutes have no status (before syncstorage-rs 0.24,
+	// paired from the verifications): the tokenserver's 401s (a bad or old token, older keys,
+	// a client state that does not fit), 500s (max users full, the allowlist, a database
+	// error) and 503s (its database unavailable, its pool timing out). From 0.24 the statuses
+	// seen in the range (tokensRefusedStatusMetric<status>)
 	tokensRefusedStatus = "401, 500, 503"
 )
 
@@ -81,7 +92,8 @@ var errorRules = []struct {
 	{"request.error.invalid_client_state", tokenService, "401", "client state does not fit"},
 	{"request.error.resource_unavailable", tokenService, "503", "unavailable"},
 	{"request.error.", "", "4xx", ""},
-	{"jwt.error.", tokenService, "401", "OAuth token: "},
+	// a verification attempt, not a refusal (verificationAttempt): no status
+	{"jwt.error.", tokenService, "", "OAuth token checked locally, then by the accounts server: "},
 	{"storage.quota.at_limit", storageService, "403", "over quota"},
 	{"storage.conflict", storageService, "503", "conflicting writes"},
 	{"storage.pool.timeout", "", "503", "database pool timeout"},
@@ -123,23 +135,28 @@ func classifyError(name string) (errorKind, bool) {
 	return errorKind{}, false
 }
 
-// refusalDetail: an error of the tokenserver (its label, or a rule of tokenService: the
-// jwt.error.* of its OAuth check, which then asks FxA: the token is refused, or it is
-// not), counted already in the tokens refused. A token request it fails was verified first (syncstorage.token_verification, sent before the
-// tokenserver checks the token's claims, the client state and the database) and gets no
-// token: the recorder counts it as refused, whatever the status, the 500s too, which have
-// no metric. Its error metric comes from the tokenserver's socket and buffer, apart from
-// the verification, so the two cannot be paired: the row of the metric is a breakdown of
-// the tokens refused, in neither the requests nor the errors, the alert, the chart or
-// Prometheus' ffs_sync_errors_total. (A request without a token at all, which the
-// tokenserver refuses before the verification, is counted nowhere: nor is it in the
-// requests)
-func refusalDetail(k errorKind) bool { return k.Service == tokenService }
+// refusalDetail: an error of the tokenserver (its label: syncstorage.tokenserver.request.error.*,
+// .storage.pool.timeout), its own count by kind. A failed token request is counted already
+// in the tokens refused, once: from its timer (0.24 and later), or before as a verification
+// without a token. The tokenserver counts most of those again, not the 500s (they have no
+// metric), and also those of its other routes (the data deletion endpoint, the webhook).
+// So the rows overlap the tokens refused and need not add up to them: shown apart, in
+// neither the requests nor the errors, the alert, the chart or Prometheus'
+// ffs_sync_errors_total. Its error metric comes from the tokenserver's socket and buffer,
+// apart from the verification and the timer, so they cannot be paired
+func refusalDetail(k errorKind) bool { return k.Service == tokenService && !verificationAttempt(k) }
 
-// countedError: an error metric counted in the errors (not a breakdown of the tokens refused)
+// verificationAttempt: jwt.error.* (its rule's kind), the tokenserver's local check of an
+// OAuth token, after which it asks the accounts server: not a refusal, counted nowhere
+func verificationAttempt(k errorKind) bool {
+	return strings.HasPrefix(k.Kind, "OAuth token checked locally, then by the accounts server: ")
+}
+
+// countedError: an error metric counted in the errors (not the tokenserver's own count, nor
+// a verification attempt)
 func countedError(name string) bool {
 	k, ok := classifyError(name)
-	return ok && !refusalDetail(k)
+	return ok && !refusalDetail(k) && !verificationAttempt(k)
 }
 
 // isRequest: a request the storage API served (syncstorage.request.get_collections...,
@@ -160,7 +177,19 @@ const (
 	healthChecksMetric = "ffs.health_checks"
 	// the timer of every request (syncstorage-rs 0.24), not a request of its own
 	requestDuration = "request.duration"
+	// the token requests per minute, counted by the recorder from the timers of tokenRoute
+	// (syncstorage-rs 0.24), with or without an OAuth token
+	tokenRequestsMetric = "ffs.token_requests"
+	// the tokens refused of a status per minute (ffs.tokens_refused.401...), from those timers
+	tokensRefusedStatusMetric = "ffs.tokens_refused."
+	// the route of the token requests, as syncstorage-rs tags their timer
+	tokenRoute = "/1.0/{application}/{version}"
 )
+
+// ownMetric: one of the admin UI's own counts, never a sender's line
+func ownMetric(name string) bool {
+	return name == tokensRefusedMetric || name == healthChecksMetric || name == tokenRequestsMetric || strings.HasPrefix(name, tokensRefusedStatusMetric)
+}
 
 // the routes of the health checks of syncstorage-rs (its DOCKER_FLOW_ENDPOINTS)
 var healthRoutes = map[string]bool{"/__heartbeat__": true, "/__lbheartbeat__": true, "/__version__": true, "/__error__": true}
@@ -171,8 +200,10 @@ type ErrorRow struct {
 	Metric string // its statsd name, "" for the tokens refused
 	Count  int64
 	Last   time.Time
-	// a breakdown of the tokens refused, not counted again (refusalDetail)
+	// the tokenserver's own count, not added to the errors (refusalDetail)
 	OfRefused bool
+	// a verification attempt, no refusal, counted nowhere (verificationAttempt)
+	Attempt bool
 }
 
 // errorTally adds up the metrics of a time span, per minute: the errors by kind and
@@ -181,6 +212,11 @@ type errorTally struct {
 	rows map[string]*ErrorRow
 	// per minute (ms): the token requests verified and the tokens issued
 	verified, issued map[int64]int64
+	// per minute: the token requests the recorder counted from their timers
+	// (tokenRequestsMetric): in the requests instead of the verifications of that minute
+	tokenRequests map[int64]int64
+	// the statuses of the tokens refused (tokensRefusedStatusMetric)
+	statuses map[string]bool
 	// per minute: the tokens refused the recorder counted (tokensRefusedMetric)
 	counted map[int64]int64
 	// per minute: the requests and the errors, without the tokens refused
@@ -190,7 +226,8 @@ type errorTally struct {
 }
 
 func newErrorTally() *errorTally {
-	return &errorTally{rows: map[string]*ErrorRow{}, verified: map[int64]int64{}, issued: map[int64]int64{}, counted: map[int64]int64{}, minutes: map[int64]traffic{}}
+	return &errorTally{rows: map[string]*ErrorRow{}, verified: map[int64]int64{}, issued: map[int64]int64{}, tokenRequests: map[int64]int64{},
+		statuses: map[string]bool{}, counted: map[int64]int64{}, minutes: map[int64]traffic{}}
 }
 
 // add counts a metric of a minute (milliseconds), whatever it is
@@ -201,8 +238,14 @@ func (t *errorTally) add(minute int64, name string, count int64) {
 	tr := t.minutes[minute]
 	switch {
 	case name == tokenVerified:
+		// in the requests (TrafficBetween) when the minute has no tokenRequests
 		t.verified[minute] += count
-		tr.Requests += count
+	case name == tokenRequestsMetric:
+		t.tokenRequests[minute] += count
+	case strings.HasPrefix(name, tokensRefusedStatusMetric):
+		if count > 0 {
+			t.statuses[strings.TrimPrefix(name, tokensRefusedStatusMetric)] = true
+		}
 	case name == tokenIssued:
 		t.issued[minute] += count
 	case name == tokensRefusedMetric:
@@ -219,15 +262,16 @@ func (t *errorTally) add(minute int64, name string, count int64) {
 		}
 		r := t.rows[name]
 		if r == nil {
-			r = &ErrorRow{errorKind: k, Metric: name, OfRefused: refusalDetail(k)}
+			r = &ErrorRow{errorKind: k, Metric: name, OfRefused: refusalDetail(k), Attempt: verificationAttempt(k)}
 			t.rows[name] = r
 		}
 		r.Count += count
 		if at := time.UnixMilli(minute); at.After(r.Last) {
 			r.Last = at
 		}
-		if r.OfRefused {
-			// in the tokens refused, their verification in the requests
+		if r.OfRefused || r.Attempt {
+			// the token requests are counted by their timer or verification
+			t.minutes[minute] = tr
 			return
 		}
 		// they failed before a handler: not in the requests yet
@@ -310,7 +354,16 @@ func (t *errorTally) Rows() []ErrorRow {
 		list = append(list, *r)
 	}
 	if n, last, _ := t.refused(); n > 0 {
-		list = append(list, ErrorRow{errorKind: errorKind{Service: tokenService, Status: tokensRefusedStatus, Kind: tokensRefused}, Count: n, Last: last})
+		status := tokensRefusedStatus
+		if len(t.statuses) > 0 {
+			codes := make([]string, 0, len(t.statuses))
+			for c := range t.statuses {
+				codes = append(codes, c)
+			}
+			sort.Strings(codes)
+			status = strings.Join(codes, ", ")
+		}
+		list = append(list, ErrorRow{errorKind: errorKind{Service: tokenService, Status: status, Kind: tokensRefused}, Count: n, Last: last})
 	}
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].Count != list[j].Count {
@@ -333,6 +386,12 @@ func (t *errorTally) TrafficBetween(from, to int64) traffic {
 	var sum traffic
 	for m, tr := range t.minutes {
 		if m >= from && m < to {
+			// the token requests: of their timers, else (before 0.24) those verified
+			if n, ok := t.tokenRequests[m]; ok {
+				sum.Requests += n
+			} else {
+				sum.Requests += t.verified[m]
+			}
 			sum.Requests += tr.Requests
 			sum.Errors += tr.Errors
 			sum.Health += tr.Health
@@ -443,7 +502,7 @@ func errorRateRow(e *ErrorRate, c errorRateConfig) (Component, bool) {
 func (r *Recorder) errorTraffic(ctx context.Context, now time.Time) (window, baseline traffic, err error) {
 	split := now.Add(-errorWindow)
 	rows, err := r.db.mine().QueryContext(ctx, r.db.q(`SELECT minute, name, count FROM ffs_metrics WHERE minute >= ?
-		AND (name LIKE 'syncstorage.request.%' OR name IN ('`+tokenVerified+`', '`+tokenIssued+`', '`+tokensRefusedMetric+`', '`+healthChecksMetric+`') OR name LIKE 'syncstorage.%error%'
+		AND (name LIKE 'syncstorage.request.%' OR name IN ('`+tokenVerified+`', '`+tokenIssued+`', '`+tokensRefusedMetric+`', '`+healthChecksMetric+`', '`+tokenRequestsMetric+`') OR name LIKE 'syncstorage.%error%'
 		OR name LIKE 'syncstorage.%storage.quota.at_limit' OR name LIKE 'syncstorage.%storage.conflict' OR name LIKE 'syncstorage.%storage.pool.timeout')`),
 		split.Add(-errorBaseline).UnixMilli())
 	if err != nil {
@@ -506,9 +565,9 @@ func (h *Health) ErrorRate() *ErrorRate {
 // errorTotals: the errors since the start of the admin UI by kind, for Prometheus: the
 // statsd counters. Not the tokens refused: verified minus issued goes down when the
 // token of a verification comes in the next datagram, which a counter must not (a
-// reset for rate()); Prometheus subtracts the two ffs_statsd_total itself. Nor their
-// breakdown (the tokenserver's errors), which that difference counts already: those are
-// in ffs_statsd_total
+// reset for rate()); Prometheus subtracts the two ffs_statsd_total itself. Nor the
+// tokenserver's own count (refusalDetail) and the verification attempts: those are in
+// ffs_statsd_total
 func errorTotals(cumulative map[string]metric) []ErrorRow {
 	t := newErrorTally()
 	for name, m := range cumulative {
@@ -516,7 +575,7 @@ func errorTotals(cumulative map[string]metric) []ErrorRow {
 	}
 	list := make([]ErrorRow, 0, len(t.rows))
 	for _, r := range t.Rows() {
-		if r.Metric != "" && !r.OfRefused {
+		if r.Metric != "" && !r.OfRefused && !r.Attempt {
 			list = append(list, r)
 		}
 	}

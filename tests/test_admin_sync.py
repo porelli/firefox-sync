@@ -508,7 +508,7 @@ def error_rows(page):
     """The kinds of the errors of an activity page: {metric: (count, a breakdown of the tokens refused)}"""
     table = page.split('id="errors"')[1].split("</table>")[0]
     rows = re.findall(r'<tr data-metric="([^"]+)"><td>[^<]*</td><td>[^<]*</td><td>[^<]*</td><td>(\d+)</td><td>[^<]*</td><td>(.*?)</td></tr>', table)
-    return {metric: (int(count), "in the tokens refused, not counted again" in last) for metric, count, last in rows}
+    return {metric: (int(count), "overlaps the tokens refused, not added to the errors" in last) for metric, count, last in rows}
 
 
 # syncstorage-rs 0.26's own count of the tokens it refused (mozilla-services/syncstorage-rs#2823),
@@ -525,7 +525,10 @@ def test_errors_by_kind(admin, alice):
     assert requests.get(f"{SERVER}{path}/info/collections", headers=PROXY_HEADERS, timeout=30).status_code == 401
     assert alice.request("PUT", "/storage/bookmarks/bad", {"payload": 5}).status_code == 400
     assert login("alice", generation=1, keys_changed_at=1, client_state="cccc").status_code == 401
-    # the refused token counts once a datagram of the Sync server came 40 s after it
+    # and a token request without a token at all: a 401 before any verification
+    assert requests.get(f"{SERVER}/1.0/sync/1.5", headers=PROXY_HEADERS, timeout=30).status_code == 401
+    # the tokens refused count from the requests' timers, the tokenserver's own count comes
+    # with the pool's gauges: both once the Sync server sent its buffer
     deadline = time.time() + 120
     while True:
         # more traffic: the Sync server sends its metrics when a datagram is full
@@ -533,26 +536,31 @@ def test_errors_by_kind(admin, alice):
             assert alice.request("GET", "/info/collections").status_code == 200
         page = admin.get("/activity")
         counts = {k: error_count(page, k) for k in kinds}
-        if all(counts[k] > before[k] for k in kinds) or time.time() > deadline:
+        if (all(counts[k] > before[k] for k in kinds) and counts["tokens refused"] >= before["tokens refused"] + 2) or time.time() > deadline:
             break
         time.sleep(3)
     assert all(counts[k] > before[k] for k in kinds), (before, counts, page.split('id="errors"')[1][:3000])
-    # the token refused once: the tokenserver's row is a breakdown, in neither the errors nor the chart
+    # both refusals counted, the one without a token too
+    assert counts["tokens refused"] >= before["tokens refused"] + 2, (before, counts)
+    # each refused once: the tokenserver's row overlaps them, in neither the errors nor the chart
     rows = error_rows(page)
     assert rows[TOKENSERVER_REFUSED][1] and not rows["tokens refused"][1], rows
     errors_total = int(re.search(r"Errors <strong>(\d+)</strong>", page).group(1))
     assert errors_total == sum(n for n, of_refused in rows.values() if not of_refused), (errors_total, rows)
     errors = page.split('id="errors"')[1].split("</table>")[0]
     for row in ("<td>Hawk authentication: missing header</td><td>401</td><td>Sync storage</td>",
-                "<td>invalid request: bad bso body</td><td>400</td><td>Sync storage</td>", "<td>tokens refused</td><td>401, 500, 503</td><td>Tokenserver</td>"):
+                "<td>invalid request: bad bso body</td><td>400</td><td>Sync storage</td>"):
         assert row in errors, (row, errors)
+    # the statuses of the tokens refused: the ones the Sync server answered
+    statuses = re.search(r"<td>tokens refused</td><td>([0-9, ]+)</td><td>Tokenserver</td>", errors)
+    assert statuses and "401" in statuses.group(1).split(", "), errors
     assert int(re.search(r"Errors <strong>(\d+)</strong>", page).group(1)) >= 3, page[:3000]
     assert 'id="error-rate">Last 15 minutes: ' in page and "An alert from 10% of the requests and 20 errors" in page, page[:3000]
     metrics = requests.get(f"{ADMIN}/metrics", headers={"Authorization": f"Bearer {METRICS_TOKEN}"}, timeout=30).text
     for kind, status, service in (("request.error.hawk.missing_header", "401", "Sync storage"), ("request.validate.bad_bso_body", "400", "Sync storage")):
         assert re.search(r'^ffs_sync_errors_total\{service="' + service + '",status="' + status + '",kind="' + re.escape(kind) + r'"\} [1-9]', metrics, re.M), (kind, metrics[-3000:])
-    # the tokens refused: no counter (verified minus issued goes down), the two to subtract;
-    # nor the tokenserver's count of them (in ffs_statsd_total)
+    # the tokens refused: no counter of their own; nor the tokenserver's count of them
+    # (in ffs_statsd_total)
     assert 'kind="tokens_refused"' not in metrics and 'service="Tokenserver"' not in metrics, metrics[-3000:]
     assert re.search(r'^ffs_statsd_total\{name="syncstorage_tokenserver_request_error_oauth"\} [1-9]', metrics, re.M), metrics[-3000:]
     verified, issued = (int(re.search(r'^ffs_statsd_total\{name="syncstorage_token_' + n + r'"\} (\d+)$', metrics, re.M).group(1)) for n in ("verification", "creation"))
