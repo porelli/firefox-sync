@@ -1377,6 +1377,19 @@ triggers_before=$(fxa_triggers)
 sleep 1
 dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
 check "$? $(fxa_triggers) $(grep -c 'WARNING: the link guard' "${WORK}/fxa-policy-link.log")" "0 ${triggers_before} 0" "fxa-policy again: the sign-up policy's and the link guard's triggers left as they were, not dropped and made again (and no warning)"
+# the shared comparison (fxa-policy's and the function's) is byte for byte: the same trigger, by
+# the same DEFINER, with its body differing in case only (BEGIN as begin) is not counted, and
+# fxa-policy replaces it (MariaDB's information_schema compares text without case)
+guard_definer=$(fxa_sql "SELECT DEFINER FROM information_schema.triggers WHERE trigger_schema = 'fxa' AND trigger_name = 'ffs_link_guard_update'")
+guard_body=$(fxa_sql "SELECT HEX(ACTION_STATEMENT) FROM information_schema.triggers WHERE trigger_schema = 'fxa' AND trigger_name = 'ffs_link_guard_update'" \
+  | python3 -c 'import sys; b = bytes.fromhex(sys.stdin.read().strip()).decode(); print(b.replace("BEGIN", "begin", 1) if b.startswith("BEGIN") else "")')
+fxa_sql "DROP TRIGGER fxa.ffs_link_guard_update" > /dev/null
+fxa_sql "CREATE DEFINER = '${guard_definer%@*}'@'${guard_definer##*@}' TRIGGER fxa.ffs_link_guard_update BEFORE UPDATE ON fxa.linkedAccounts FOR EACH ROW ${guard_body}" > /dev/null
+check "$([ -n "${guard_body}" ] && echo 1) $(link_guard) $(fxa_sql "SELECT DEFINER = '${guard_definer}' AND LEFT(ACTION_STATEMENT, 5) = BINARY 'begin' FROM information_schema.triggers WHERE trigger_schema = 'fxa' AND trigger_name = 'ffs_link_guard_update'") $(as_ffs_admin 'SELECT ffs.link_guard_triggers()')" "1 2 1 1" \
+  "the link guard's update trigger made again by its own DEFINER, its body in another case only (begin): ffs.link_guard_triggers() counts only the other one"
+dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
+check "$? $(as_ffs_admin 'SELECT ffs.link_guard_triggers()') $(fxa_sql "SELECT LEFT(ACTION_STATEMENT, 5) = BINARY 'BEGIN' FROM information_schema.triggers WHERE trigger_schema = 'fxa' AND trigger_name = 'ffs_link_guard_update'") $(grep -c 'WARNING: the link guard' "${WORK}/fxa-policy-link.log")" "0 2 1 0" \
+  "fxa-policy again: the trigger differing in case only replaced (not taken as unchanged), no warning"
 # what the admin UI reads counts a trigger as fxa-policy makes it: one with that name but another
 # body (made here by the database's root, another DEFINER too) is not the link guard, and
 # fxa-policy replaces it
