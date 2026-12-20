@@ -678,7 +678,7 @@ func TestFlushFailedReset(t *testing.T) {
 // rows not tried kept, none dropped; a flush within a short time (the shutdown) returns
 func TestFlushPassDeadline(t *testing.T) {
 	defer func(d time.Duration) { flushEachTime = d }(flushEachTime)
-	flushEachTime = 60 * time.Millisecond
+	flushEachTime = 400 * time.Millisecond
 	f := &fakeFxa{}
 	f.execErr = func(query string, _ []driver.Value) error {
 		if !strings.Contains(query, "ffs_metrics") {
@@ -691,7 +691,8 @@ func TestFlushPassDeadline(t *testing.T) {
 		return nil
 	}
 	r := flushTestRecorder(f)
-	for i := range 20 {
+	const n = 80 // 2 s of rows at 25 ms: more than the pass's 400 ms, on a slow runner too
+	for i := range n {
 		r.addPast(int64(i+1)*60000, tokenRequestsMetric, 1)
 	}
 	r.flush()
@@ -699,22 +700,22 @@ func TestFlushPassDeadline(t *testing.T) {
 	start := time.Now()
 	r.flush()
 	written := len(metricExecs(f, before, true))
-	if took := time.Since(start); took > time.Second {
+	if took := time.Since(start); took > 1500*time.Millisecond {
 		t.Errorf("the pass took %v", took)
 	}
-	if written == 0 || written >= 20 || written+len(r.pastAt) != 20 || !r.flushFailed {
+	if written == 0 || written >= n || written+len(r.pastAt) != n || !r.flushFailed {
 		t.Errorf("%d written, %d kept: want some written, the rest kept", written, len(r.pastAt))
 	}
 	// the shutdown's flush: bounded by its own time, under the pass's, the rest kept
 	flushEachTime = 10 * time.Second
 	r = flushTestRecorder(f)
-	for i := range 100 {
+	for i := range 200 { // 5 s of rows
 		r.addPast(int64(i+1)*60000, tokenRequestsMetric, 1)
 	}
 	r.flushFailed = true
 	start = time.Now()
-	r.flushWithin(50 * time.Millisecond)
-	if took := time.Since(start); took > time.Second || len(r.pastAt) == 0 {
+	r.flushWithin(100 * time.Millisecond)
+	if took := time.Since(start); took > 2500*time.Millisecond || len(r.pastAt) == 0 {
 		t.Errorf("the shutdown's flush took %v, %d kept", took, len(r.pastAt))
 	}
 }
