@@ -290,8 +290,9 @@ func TestTokenRequestsOfSplitMinutes(t *testing.T) {
 }
 
 // TestTokenTimersCounted: only Firefox's GETs are token requests (not a probe's POST,
-// 405, nor another application, 404); refused from 400 to 599 only; the 503 of an old
-// Firefox for iOS refused by its user agent counted once, as error.rejectua
+// 405, nor another application, 404); refused from 400 to 599 only; an old Firefox for
+// iOS refused by its user agent on a storage request counted once, as error.rejectua,
+// next to a token request's 503
 func TestTokenTimersCounted(t *testing.T) {
 	tt := newTokenTest()
 	tt.send(time.Minute, "sync:1", tokenTimer("POST", "405")+tokenTimer("HEAD", "200")+tokenTimer("GET", "404")+tokenTimer("GET", "405"))
@@ -307,7 +308,7 @@ func TestTokenTimersCounted(t *testing.T) {
 			t.Errorf("status name %s", name)
 		}
 	}
-	tt.send(time.Second, "sync:1", "syncstorage.error.rejectua:1|c\n"+tokenTimer("GET", "503")+tokenTimer("GET", "503"))
+	tt.send(time.Second, "sync:1", "syncstorage.error.rejectua:1|c\n"+lineStorage503+tokenTimer("GET", "503"))
 	if tr := tt.tally.Traffic(); tr.Requests != 5 || tr.Errors != 2 {
 		t.Errorf("rejectua: %+v, want 5 requests (one more refused, one rejected by its user agent), 2 errors", tr)
 	}
@@ -326,19 +327,20 @@ const (
 	lineStorage503 = "syncstorage.request.duration:2|ms|#route:/1.5/{uid}/storage/{collection},method:POST,status:503\n"
 )
 
-// TestRejectUAOnlyItsTimer: the mark of an error.rejectua goes only to a 503 of the token
-// route: not to another request's storage 503 nor a token request's 200 in between
-func TestRejectUAOnlyItsTimer(t *testing.T) {
+// TestRejectUAOfStorage: syncstorage-rs refuses an old Firefox for iOS by its Sync user
+// agent (Firefox-iOS-Sync/<20), which it sends on its storage requests only, its token
+// client sending Firefox-iOS-FxA: a token 200, then each storage request an error.rejectua
+// and a storage 503. Each counted once, as the error; a token 503 after them is a token
+// refused (the review's sequence: 7 requests, 4 errors, 1 refused)
+func TestRejectUAOfStorage(t *testing.T) {
 	tt := newTokenTest()
-	tt.send(time.Minute, "sync:1", "syncstorage.error.rejectua:1|c\n"+lineStorage503+tokenTimer("GET", "200")+tokenTimer("GET", "503"))
-	// the rejected request (its error), the 200: no token refused
-	if tr, n := tt.tally.Traffic(), tt.r.TokensRefused(); tr.Requests != 2 || tr.Errors != 1 || n != 0 {
-		t.Errorf("%+v, %d refused: want 2 requests, 1 error, none refused", tr, n)
+	for range 3 {
+		tt.send(time.Second, "sync:1", tokenTimer("GET", "200")+"syncstorage.error.rejectua:1|c\n"+lineStorage503)
 	}
-	// the mark taken: the next token 503 is a token refused
 	tt.send(time.Second, "sync:1", tokenTimer("GET", "503"))
-	if tr, n := tt.tally.Traffic(), tt.r.TokensRefused(); tr.Requests != 3 || tr.Errors != 2 || n != 1 {
-		t.Errorf("after: %+v, %d refused", tr, n)
+	tt.send(time.Second, "sync:1", lineHeartbeat)
+	if tr, n := tt.tally.Traffic(), tt.r.TokensRefused(); tr.Requests != 7 || tr.Errors != 4 || n != 1 {
+		t.Errorf("%+v, %d refused: want 7 requests, 4 errors, 1 refused", tr, n)
 	}
 }
 
@@ -434,5 +436,105 @@ func TestFlushAllOrNone(t *testing.T) {
 	}
 	if r.pastAt != nil {
 		t.Errorf("left: %v", r.pastAt)
+	}
+}
+
+// TestStatsdNotFinite: NaN and ±Inf values are no metric (a row the database could refuse)
+func TestStatsdNotFinite(t *testing.T) {
+	r := &Recorder{current: map[string]*metric{}, cumulative: map[string]*metric{}}
+	r.receive("sync:1", "syncstorage.x:NaN|ms\nsyncstorage.y:Inf|ms\nsyncstorage.z:-Inf|c\nsyncstorage.w:2|ms\n")
+	for _, n := range []string{"syncstorage.x", "syncstorage.y", "syncstorage.z"} {
+		if r.current[n] != nil || r.cumulative[n] != nil {
+			t.Errorf("%s kept", n)
+		}
+	}
+	if m := r.current["syncstorage.w"]; m == nil || m.total != 2 {
+		t.Errorf("the finite one: %+v", m)
+	}
+}
+
+// TestFlushDropsABadRow: a row the database always refuses fails the transaction, is kept
+// once, then written row by row: the others written, it dropped, the next flush in a
+// transaction again
+func TestFlushDropsABadRow(t *testing.T) {
+	f := &fakeFxa{}
+	f.execErr = func(query string, args []driver.Value) error {
+		if strings.Contains(query, "ffs_metrics") && len(args) > 1 && args[1] == "syncstorage.bad" {
+			return errors.New("out of range")
+		}
+		return nil
+	}
+	r := fakeRecorder(f)
+	now := time.Unix(1_800_000_000/60*60, 0)
+	r.clock = func() time.Time { return now }
+	r.receive("sync:1", "syncstorage.bad:1|c\n"+lineGet)
+	r.flush()
+	if len(r.pastAt) != 4 || !r.flushFailed {
+		t.Fatalf("kept after the first failure: %v", r.pastAt)
+	}
+	before := len(f.statements())
+	now = now.Add(time.Minute)
+	r.flush()
+	if r.pastAt != nil || r.flushFailed {
+		t.Errorf("left after row by row: %v %v", r.pastAt, r.flushFailed)
+	}
+	// after the transaction rolled back: row by row
+	f.mu.Lock()
+	for i := before; i < len(f.execs); i++ {
+		if f.execs[i] == "ROLLBACK" {
+			before = i + 1
+		}
+	}
+	written := 0
+	for i := before; i < len(f.execs); i++ {
+		if a := f.args[i]; len(a) == 4 && a[1] != "syncstorage.bad" {
+			written++
+		}
+	}
+	f.mu.Unlock()
+	if written != 3 {
+		t.Errorf("%d rows written by the second flush, want 3 (the good ones)", written)
+	}
+	before = len(f.statements())
+	r.receive("sync:1", lineGet)
+	r.flush()
+	if st := f.statements()[before:]; len(st) == 0 || st[0] != "BEGIN" || st[len(st)-1] != "COMMIT" {
+		t.Errorf("next flush: %v", st)
+	}
+}
+
+// TestFlushInChunks: a big batch (kept through an outage) is written by transactions of
+// flushChunk rows, each its own; a chunk that fails keeps itself and the ones after it
+func TestFlushInChunks(t *testing.T) {
+	f := &fakeFxa{}
+	execs := 0
+	f.execErr = func(query string, args []driver.Value) error {
+		if strings.Contains(query, "ffs_metrics") {
+			execs++
+			if execs == flushChunk+10 {
+				return errors.New("lost connection")
+			}
+		}
+		return nil
+	}
+	r := fakeRecorder(f)
+	r.clock = func() time.Time { return time.Unix(1_800_000_000/60*60, 0) }
+	n := 2*flushChunk + 5
+	for i := range n {
+		r.addPast(int64(i)*60000, tokenRequestsMetric, 1)
+	}
+	r.flush()
+	commits := 0
+	for _, st := range f.statements() {
+		if st == "COMMIT" {
+			commits++
+		}
+	}
+	if commits != 1 || len(r.pastAt) != n-flushChunk {
+		t.Errorf("%d commits, %d rows kept: want 1, %d", commits, len(r.pastAt), n-flushChunk)
+	}
+	r.flush()
+	if r.pastAt != nil {
+		t.Errorf("left: %d", len(r.pastAt))
 	}
 }

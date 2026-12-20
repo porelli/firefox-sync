@@ -54,8 +54,6 @@ type tokenStream struct {
 	// the minute being recorded), those of the last tokenSenderIdle. Taken back when it
 	// turns out to time them (timedStream): their timers come after
 	counted map[int64]int64
-	// error.rejectua seen whose request's timer (a 503) has not come yet
-	rejectUA int64
 }
 
 // tokenStream of a sender, with r.mu held

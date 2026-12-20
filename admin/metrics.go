@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"math"
 	"net"
 	"regexp"
 	"sort"
@@ -55,6 +56,8 @@ type Recorder struct {
 	// how long a new token stream is given to send a timer before its verifications are
 	// refused (tokenTimedWait; the tests of the pairing: 0)
 	timedWait time.Duration
+	// the last flush failed (only flush's goroutine touches it)
+	flushFailed bool
 	// the time (the tests set it)
 	clock func() time.Time
 	// since the start, for Prometheus (counters only grow)
@@ -209,30 +212,20 @@ func (r *Recorder) receive(sender, packet string) {
 			continue
 		}
 		value, err := strconv.ParseFloat(fields[0], 64)
-		if err != nil {
+		// not NaN nor ±Inf (ParseFloat takes them): a row the database could refuse
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 			continue
 		}
 		r.tokenLine(tokens, name, now)
-		if name == rejectedUA {
-			tokens.rejectUA = min(tokens.rejectUA+int64(value), maxOpenTokens)
-		}
 		// the timer of every request: those of the health checks counted apart, the token
 		// requests counted by their status
 		if _, op, ok := statsdLabel(name); ok && op == requestDuration {
 			r.timedStream(tokens)
 			status, route := statsdTag(fields[2:], "status"), statsdTag(fields[2:], "route")
-			// the token request of an error.rejectua before it (its 503): the error counts
-			// it. Only a 503 of the token route takes the mark, not another request's
-			// timer in between
-			ua := false
-			if route == tokenRoute && status == "503" && tokens.rejectUA > 0 {
-				tokens.rejectUA--
-				ua = true
-			}
 			switch {
 			case healthRoutes[route]:
 				r.currentMetric(healthChecksMetric).count++
-			case route == tokenRoute && !ua:
+			case route == tokenRoute:
 				r.tokenRequest(statsdTag(fields[2:], "method"), status)
 			}
 		}
@@ -372,9 +365,17 @@ func (r *Recorder) TokensRefused() int64 {
 // hour of a busy minute's); over it what failed is dropped
 const maxRequeued = 60 * maxMetricNames
 
-// flush writes the counters drained, in one transaction: all or none. On an error they
-// go back for the next flush, so a minute's count and the take-back of it (a negative
-// count of a minute written before) are never written one without the other for good
+// flushChunk: the rows written per transaction (each its own 30 s), so a batch kept
+// through a long outage still fits
+const flushChunk = 1000
+
+// flush writes the counters drained, by transactions of flushChunk rows: each all or
+// none. A minute's count and the take-back of it (a negative count of a minute written
+// before) are one row (pastKey), so never written one without the other. What a
+// transaction failed goes back for the next flush; when that one fails too, the rows
+// are written one by one and those the database refuses are dropped, so one bad row
+// cannot hold the others. A commit that fails after the database committed (the
+// connection lost on COMMIT) is written once more: rare, that minute's counts doubled
 func (r *Recorder) flush() {
 	minute, current, past := r.drain()
 	rows := make(map[pastKey]metric, len(current)+len(past))
@@ -392,41 +393,101 @@ func (r *Recorder) flush() {
 	if len(rows) == 0 {
 		return
 	}
-	if err := r.write(rows); err != nil {
-		log.Printf("metrics: %v", err)
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if len(r.pastAt)+len(rows) > maxRequeued {
-			log.Printf("metrics: %d rows not written, dropped", len(rows))
+	left, err := r.write(rows)
+	if err == nil {
+		r.flushFailed = false
+		return
+	}
+	log.Printf("metrics: %v", err)
+	if r.flushFailed {
+		// failed twice: row by row, the database's refusals dropped. All failing: the
+		// database is down, kept again
+		if failed := r.writeEach(left); len(failed) < len(left) {
+			r.flushFailed = false
+			if len(failed) > 0 {
+				log.Printf("metrics: %d rows the database refuses, dropped", len(failed))
+			}
 			return
 		}
-		for k, m := range rows {
-			r.addPastMetric(k, m)
-		}
+	}
+	r.flushFailed = true
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.pastAt)+len(left) > maxRequeued {
+		log.Printf("metrics: %d rows not written, dropped", len(left))
+		return
+	}
+	for k, m := range left {
+		r.addPastMetric(k, m)
 	}
 }
 
-// write upserts the rows in one transaction
-func (r *Recorder) write(rows map[pastKey]metric) error {
-	upsert := `INSERT INTO ffs_metrics (minute, name, count, total) VALUES (?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE count = count + VALUES(count), total = total + VALUES(total)`
+func (r *Recorder) upsert() string {
 	if r.db.postgres {
-		upsert = `INSERT INTO ffs_metrics (minute, name, count, total) VALUES ($1, $2, $3, $4)
+		return `INSERT INTO ffs_metrics (minute, name, count, total) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (minute, name) DO UPDATE SET count = ffs_metrics.count + EXCLUDED.count, total = ffs_metrics.total + EXCLUDED.total`
 	}
+	return `INSERT INTO ffs_metrics (minute, name, count, total) VALUES (?, ?, ?, ?)
+		ON DUPLICATE KEY UPDATE count = count + VALUES(count), total = total + VALUES(total)`
+}
+
+// write upserts the rows by transactions of flushChunk, in the order of their minutes:
+// the rows not written (those of the transaction that failed and after), and its error
+func (r *Recorder) write(rows map[pastKey]metric) (map[pastKey]metric, error) {
+	keys := make([]pastKey, 0, len(rows))
+	for k := range rows {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].minute != keys[j].minute {
+			return keys[i].minute < keys[j].minute
+		}
+		return keys[i].name < keys[j].name
+	})
+	for start := 0; start < len(keys); start += flushChunk {
+		chunk := keys[start:min(start+flushChunk, len(keys))]
+		if err := r.writeChunk(chunk, rows); err != nil {
+			left := make(map[pastKey]metric, len(keys)-start)
+			for _, k := range keys[start:] {
+				left[k] = rows[k]
+			}
+			return left, err
+		}
+	}
+	return nil, nil
+}
+
+// writeChunk upserts the rows of the keys in one transaction
+func (r *Recorder) writeChunk(keys []pastKey, rows map[pastKey]metric) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	tx, err := r.db.mine().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	for k, m := range rows {
+	upsert := r.upsert()
+	for _, k := range keys {
+		m := rows[k]
 		if _, err := tx.ExecContext(ctx, upsert, k.minute, k.name, m.count, m.total); err != nil {
 			tx.Rollback()
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// writeEach upserts the rows one by one: those that failed
+func (r *Recorder) writeEach(rows map[pastKey]metric) map[pastKey]metric {
+	failed := map[pastKey]metric{}
+	upsert := r.upsert()
+	for k, m := range rows {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if _, err := r.db.mine().ExecContext(ctx, upsert, k.minute, k.name, m.count, m.total); err != nil {
+			failed[k] = m
+		}
+		cancel()
+	}
+	return failed
 }
 
 type pruneStatement struct {

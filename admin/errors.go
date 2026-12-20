@@ -46,8 +46,9 @@ import (
 //     (syncstorage.request.duration: tokenRequestsMetric), a refused one by its status
 //     (400 to 599: tokensRefusedMetric, and tokensRefusedStatusMetric<status>), also a
 //     request with no token at all, which the tokenserver refuses before its verification.
-//     Not another method (405) or application (404): probes, not Firefox. Nor the 503 of an
-//     old Firefox for iOS refused by its user agent: its error.rejectua counts it. The
+//     Not another method (405) or application (404): probes, not Firefox. (An old Firefox
+//     for iOS refused by its user agent, error.rejectua, is refused on its storage
+//     requests only: its token client sends another user agent, Firefox-iOS-FxA.) The
 //     recorder writes a tokenRequestsMetric row with every datagram of the Sync server's
 //     buffer (0 too), so a minute it recorded never falls back to the verifications
 
@@ -188,9 +189,6 @@ const (
 	tokensRefusedStatusMetric = "ffs.tokens_refused."
 	// the route of the token requests, as syncstorage-rs tags their timer
 	tokenRoute = "/1.0/{application}/{version}"
-	// the error of an old Firefox for iOS refused by its user agent, before any route: on
-	// the token route its timer's 503 is not counted again (Recorder.receive)
-	rejectedUA = "syncstorage.error.rejectua"
 )
 
 // ownMetric: one of the admin UI's own counts, never a sender's line
