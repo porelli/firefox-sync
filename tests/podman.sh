@@ -776,6 +776,8 @@ for _ in $(seq 1 60); do [ "$(caddy_get /__heartbeat__)" = 200 ] && break; sleep
 redirect=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --resolve "ffs-e2e.invalid:${CADDY_HTTP}:127.0.0.1" "http://ffs-e2e.invalid:${CADDY_HTTP}/__heartbeat__")
 check "$(caddy_get /__heartbeat__) ${redirect%% *} $(case "${redirect#* }" in https://ffs-e2e.invalid*/__heartbeat__) echo https ;; *) echo "${redirect#* }" ;; esac)" "200 308 https" \
   "the Sync server through the bundled Caddy, its certificate of Caddy's own CA; HTTP to HTTPS (quadlets)" || podman logs --tail 20 firefox-sync-caddy
+# (the Sync server answers /__error__ with 500 itself: a 404 is Caddy's)
+check "$(caddy_get /__error__)" 404 "the Sync server's /__error__ answered 404 by the bundled Caddy (quadlets)"
 # back to your own proxy: its units out, the file of before gone
 timeout 120 systemctl --user stop firefox-sync-caddy.service
 cp -p "${WORK}/before-caddy.env" .env

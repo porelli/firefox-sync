@@ -544,7 +544,7 @@ def test_errors_by_kind(admin, alice):
     assert errors_total == sum(n for n, of_refused in rows.values() if not of_refused), (errors_total, rows)
     errors = page.split('id="errors"')[1].split("</table>")[0]
     for row in ("<td>Hawk authentication: missing header</td><td>401</td><td>Sync storage</td>",
-                "<td>invalid request: bad bso body</td><td>400</td><td>Sync storage</td>", "<td>tokens refused</td><td>401, 500</td><td>Tokenserver</td>"):
+                "<td>invalid request: bad bso body</td><td>400</td><td>Sync storage</td>", "<td>tokens refused</td><td>401, 500, 503</td><td>Tokenserver</td>"):
         assert row in errors, (row, errors)
     assert int(re.search(r"Errors <strong>(\d+)</strong>", page).group(1)) >= 3, page[:3000]
     assert 'id="error-rate">Last 15 minutes: ' in page and "An alert from 10% of the requests and 20 errors" in page, page[:3000]

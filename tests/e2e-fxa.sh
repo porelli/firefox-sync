@@ -927,6 +927,12 @@ hooks=$(dc exec -T syncstorage curl -s http://notify-sink:8000/_received)
 startup_alerts=$(grep -oE '[A-Z][A-Za-z ]+( \([A-Z_]+\))? is down' <<< "${hooks}" | sort -u | paste -sd, -)
 check "${signed_in} ${startup_down:-none} ${startup_up} ${startup_alerts:-none}" "yes none yes none" \
   "within 60 s of the stack healthy: no public check or sign-in keys down on the overview, all up, nothing of the start alerted"
+echo "== ${TEST_PROXY}: the Sync server's /__error__ answered 404 by the proxy (docs/reverse-proxy.md#the-error-test-route)"
+# from the stack's network, by the public host name (the proxy's alias): the Sync server answers
+# /__error__ with 500 itself, so a 404 is the proxy's; its other routes still reach it
+through_proxy() { dc exec -T syncstorage curl -sk -o /dev/null -w '%{http_code}' "https://sync.fxa.test$1"; }
+check "$(through_proxy /__error__) $(through_proxy /__heartbeat__)" "404 200" \
+  "/__error__ through ${TEST_PROXY}: 404, /__heartbeat__ reached"
 echo "== FXA_SMTP_REQUIRE_TLS: smtp.requireTLS of the auth server's config file (config/fxa/oauth-clients.js)"
 # Mailpit takes a password and offers no STARTTLS: the stack has FXA_SMTP_REQUIRE_TLS=false, so
 # no smtp.requireTLS in its config file. Then oauth-clients.js again in fxa-auth, aside: empty

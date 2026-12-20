@@ -17,6 +17,8 @@ sync.example.com {
 	request_body {
 		max_size 10MB
 	}
+	# the Sync server's error test, not for the public: 404 (docs/reverse-proxy.md#the-error-test-route)
+	respond /__error__ 404
 	reverse_proxy 127.0.0.1:5000
 }
 

@@ -42,6 +42,12 @@ const (
 	tokenService   = "Tokenserver"
 	// the kind of the tokens refused, counted as verification minus creation
 	tokensRefused = "tokens refused"
+	// what Firefox got for them: the tokenserver's 401s (a bad or old token, older keys, a
+	// client state that does not fit), 500s (max users full, the allowlist, a database error)
+	// and 503s (its database unavailable, its pool timing out). Not from the statuses
+	// themselves: the 500s have no metric, and the tokenserver's error metrics cannot be paired
+	// with the verifications (refusalDetail)
+	tokensRefusedStatus = "401, 500, 503"
 )
 
 // errorKind: what the client got, as far as the metric's name says
@@ -304,7 +310,7 @@ func (t *errorTally) Rows() []ErrorRow {
 		list = append(list, *r)
 	}
 	if n, last, _ := t.refused(); n > 0 {
-		list = append(list, ErrorRow{errorKind: errorKind{Service: tokenService, Status: "401, 500", Kind: tokensRefused}, Count: n, Last: last})
+		list = append(list, ErrorRow{errorKind: errorKind{Service: tokenService, Status: tokensRefusedStatus, Kind: tokensRefused}, Count: n, Last: last})
 	}
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].Count != list[j].Count {

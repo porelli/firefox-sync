@@ -11,6 +11,9 @@
 
 # the request size the proxies let through (a request of the Sync server is up to about 2.5 MB)
 PROXY_BODY_NGINX=10m PROXY_BODY_CADDY=10MB PROXY_BODY_BYTES=10485760
+# the Sync server's /__error__ (upstream's test of its error reporting: a 500 and an error in its
+# log, from anyone): 404 at the proxy (docs/reverse-proxy.md#the-error-test-route)
+PROXY_ERROR_NOTE='the Sync server'"'"'s error test, not for the public: 404 (docs/reverse-proxy.md#the-error-test-route)'
 
 # proxy_env <name>: the value of .env (ENV_READ), the old name of a renamed setting too; a
 # setting .env does not have: the default of .env-example (an empty value is a value)
@@ -240,7 +243,8 @@ render_nginx() {
                 sync)
                     printf '  # a Sync request can be up to 2.5 MB, more than nginx'"'"'s 1 MB default: without this,\n'
                     printf '  # large batches fail with 413 (docs/reverse-proxy.md#request-size)\n'
-                    printf '  client_max_body_size %s;\n' "${PROXY_BODY_NGINX}" ;;
+                    printf '  client_max_body_size %s;\n' "${PROXY_BODY_NGINX}"
+                    printf '  # %s\n  location = /__error__ {\n    return 404;\n  }\n' "${PROXY_ERROR_NOTE}" ;;
                 admin)
                     allow=$(proxy_allow)
                     if [ -n "${allow}" ]; then
@@ -330,7 +334,9 @@ render_caddy() {
             printf '\timport caddy.d/%s*.caddy\n' "${R_SITE}"
             [ -z "${tls}" ] || ! proxy_tls || printf '\ttls %s\n' "${tls}"
             case "${R_SITE}" in
-                sync) printf '\t# (docs/reverse-proxy.md#request-size)\n\trequest_body {\n\t\tmax_size %s\n\t}\n' "${PROXY_BODY_CADDY}" ;;
+                sync)
+                    printf '\t# (docs/reverse-proxy.md#request-size)\n\trequest_body {\n\t\tmax_size %s\n\t}\n' "${PROXY_BODY_CADDY}"
+                    printf '\t# %s\n\trespond /__error__ 404\n' "${PROXY_ERROR_NOTE}" ;;
                 admin)
                     allow=$(proxy_allow)
                     [ -z "${allow}" ] || printf '\t# only from PROXY_ADMIN_ALLOW\n\t@outside not remote_ip %s\n\trespond @outside 403\n' "${allow}"
@@ -371,7 +377,8 @@ traefik_entrypoints() {
 # the rule of a route
 traefik_rule() {
     case "${R_PATH}" in
-        /) printf 'Host(`%s`)' "${R_HOST}" ;;
+        # (no router for /__error__ of the Sync server: Traefik answers 404, PROXY_ERROR_NOTE)
+        /) if [ "${R_NAME}" = sync ]; then printf 'Host(`%s`) && !Path(`%s`)' "${R_HOST}" /__error__; else printf 'Host(`%s`)' "${R_HOST}"; fi ;;
         =*) printf 'Host(`%s`) && Path(`%s`)' "${R_HOST}" "${R_PATH#=}" ;;
         *) printf 'Host(`%s`) && PathPrefix(`%s`)' "${R_HOST}" "${R_PATH}" ;;
     esac

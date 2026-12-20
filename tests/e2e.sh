@@ -1656,8 +1656,9 @@ expected=""
 errors=$(dc logs syncstorage 2>&1 | sync_log_errors "${expected}")
 check "$(grep -c . <<< "${errors}")" 0 "no panics or 5xx in syncstorage logs" || head -5 <<< "${errors}"
 # and in the log of this version: upstream's /__error__ answers 500, reports its error ("Oh
-# Noes!") and panics a thread of its own (the server keeps running). After the check above,
-# which it would fail
+# Noes!") and starts a throwaway thread that panics (the server keeps serving). After the check
+# above, which it would fail. On the server's own port, not through a proxy (which answers 404:
+# docs/reverse-proxy.md#the-error-test-route)
 reported() { dc logs syncstorage 2>&1 | sync_log_reported | grep -c 'Oh Noes!'; }
 code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/__error__")
 for _ in $(seq 1 10); do [ "$(reported)" -gt 0 ] && break; sleep 1; done

@@ -68,7 +68,7 @@ func TestErrorsOfCapturedPackets(t *testing.T) {
 		"syncstorage.request.error.hawk.invalid_header|Hawk authentication: invalid header": {errorKind: errorKind{storageService, "401", ""}, Count: 1},
 		"syncstorage.request.validate.bad_bso_body|invalid request: bad bso body":           {errorKind: errorKind{storageService, "400", ""}, Count: 2},
 		// 19 verified, 15 issued: the four refused
-		"|tokens refused": {errorKind: errorKind{tokenService, "401, 500", ""}, Count: 4},
+		"|tokens refused": {errorKind: errorKind{tokenService, "401, 500, 503", ""}, Count: 4},
 	} {
 		row, ok := got[key]
 		if !ok || row.Count != want.Count || row.Service != want.Service || row.Status != want.Status || !row.Last.Equal(time.UnixMilli(60000)) {
@@ -323,7 +323,7 @@ func TestActivityErrorsByKind(t *testing.T) {
 		`<section class="card" id="errors" aria-labelledby="errors-title">`,
 		`<tr data-metric="syncstorage.request.error.hawk.missing_header"><td>Hawk authentication: missing header</td><td>401</td><td>Sync storage</td><td>3</td>`,
 		`<tr data-metric="syncstorage.request.validate.bad_bso_body"><td>invalid request: bad bso body</td><td>400</td><td>Sync storage</td><td>2</td>`,
-		`<tr data-metric="tokens refused"><td>tokens refused</td><td>401, 500</td><td>Tokenserver</td><td>1</td>`,
+		`<tr data-metric="tokens refused"><td>tokens refused</td><td>401, 500, 503</td><td>Tokenserver</td><td>1</td>`,
 		`<tr data-metric="syncstorage.tokenserver.request.error.oauth"><td>OAuth token refused</td><td>4xx</td><td>Tokenserver</td><td>1</td>`,
 		"<code>syncstorage.tokenserver.request.error.oauth</code> <span class=\"hint\">the tokenserver's own count: in the tokens refused, not counted again</span>",
 		// the charts: 10 requests served, 6 errors (the token refused with them, once)
@@ -368,7 +368,7 @@ func TestTokenserverErrorsAreTheTokensRefused(t *testing.T) {
 		got[row.Metric+"|"+row.Kind] = row
 	}
 	for key, want := range map[string]ErrorRow{
-		"|tokens refused": {errorKind: errorKind{tokenService, "401, 500", ""}, Count: 1},
+		"|tokens refused": {errorKind: errorKind{tokenService, "401, 500, 503", ""}, Count: 1},
 		"syncstorage.tokenserver.request.error.oauth|OAuth token refused":              {errorKind: errorKind{tokenService, "4xx", ""}, Count: 1, OfRefused: true},
 		"syncstorage.tokenserver.jwt.error.decoding_error|OAuth token: decoding error": {errorKind: errorKind{tokenService, "401", ""}, Count: 1, OfRefused: true},
 	} {

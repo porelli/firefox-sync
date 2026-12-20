@@ -221,6 +221,10 @@ client_max_body_size 10m;
 
 Without it, large batches fail with `413 Request Entity Too Large`, which shows in `about:sync-log`. The other files cap it at the same 10 MB (Caddy: `request_body`, Traefik: `buffering`). Other proxies and Ingress controllers have their own limit of the request body, if any.
 
+## The error test route
+
+The Sync server answers `/__error__` to anyone: upstream's test of its error reporting, intentional upstream. Each request gets a 500, writes an error to the Sync server's log (or sends it to Sentry, with `SENTRY_DSN`), and starts a throwaway thread that panics; the server keeps serving. Unauthenticated callers could flood the log with it. The files of `proxy/` answer it with 404 themselves: nginx `location = /__error__ { return 404; }`, Caddy `respond /__error__ 404`, Traefik a Sync router ``Host(...) && !Path(`/__error__`)``, which leaves the path to no router. Block it the same way in a proxy of your own, and in your Ingress controller (the chart's Ingress lists only `/`, and the Ingress API has no way to answer a path itself). The tests call it on the server directly, not through the proxy.
+
 ## Sign-up gate
 
 With self-hosted accounts and the admin UI, `/v1/account/create` of the accounts API host goes to the admin UI's gate, `ADMIN_GATE_EXPORT_PORT` (`127.0.0.1:8091`): every method, the gate passes on to the accounts what is not that `POST`. Everything else on that host goes to the accounts service. In `proxy/nginx.conf`:
@@ -310,7 +314,7 @@ A sign-in proxy (such as Authelia) or client certificates fit in front of the ac
 
 ## Kubernetes
 
-With the Helm chart, the chart's Ingress publishes the Sync server, and the admin UI on a host of its own: see [Ingress](install/helm.md#ingress) and [Admin UI](install/helm.md#admin-ui). The rules of this page still apply, in the Ingress controller's terms: [Request size](#request-size) is the one that matters for the Sync server. `proxy/` is for compose and the Quadlets.
+With the Helm chart, the chart's Ingress publishes the Sync server, and the admin UI on a host of its own: see [Ingress](install/helm.md#ingress) and [Admin UI](install/helm.md#admin-ui). The rules of this page still apply, in the Ingress controller's terms: [Request size](#request-size) is the one that matters for the Sync server, and [The error test route](#the-error-test-route) is worth blocking in the controller (with ingress-nginx, for example, a `server-snippet` where your controller allows them). `proxy/` is for compose and the Quadlets.
 
 With your own reverse proxy in front of the cluster, proxy the Sync server's host name to the Service `<release>-firefox-sync-syncstorage`, port 8000.
 

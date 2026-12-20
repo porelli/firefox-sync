@@ -9,7 +9,7 @@ http:
   routers:
     # the Sync server (SYNC_PUBLIC_URL), to SYNC_EXPORT_PORT
     firefox-sync-sync:
-      rule: "Host(`sync.example.com`)"
+      rule: "Host(`sync.example.com`) && !Path(`/__error__`)"
       entryPoints: [web]
       service: firefox-sync-sync
       middlewares: [firefox-sync-sync-body]
