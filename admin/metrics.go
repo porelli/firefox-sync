@@ -49,9 +49,12 @@ type Recorder struct {
 	// minutes already written (the tokens refused of a verification of then, the token
 	// requests taken back from then)
 	tokens map[string]*tokenStream
-	pastAt map[pastKey]int64
+	pastAt map[pastKey]metric
 	// the tokens refused since the start, for Prometheus (ffs_sync_tokens_refused_total)
 	tokensRefusedTotal int64
+	// how long a new token stream is given to send a timer before its verifications are
+	// refused (tokenTimedWait; the tests of the pairing: 0)
+	timedWait time.Duration
 	// the time (the tests set it)
 	clock func() time.Time
 	// since the start, for Prometheus (counters only grow)
@@ -121,7 +124,8 @@ func newRecorder(ctx context.Context, db *SyncDB) (*Recorder, error) {
 			return nil, err
 		}
 	}
-	return &Recorder{db: db, keepDays: envInt("ADMIN_RETENTION_DAYS", 30), auditDays: envInt("ADMIN_AUDIT_RETENTION_DAYS", 365), current: map[string]*metric{}, cumulative: map[string]*metric{}}, nil
+	return &Recorder{db: db, keepDays: envInt("ADMIN_RETENTION_DAYS", 30), auditDays: envInt("ADMIN_AUDIT_RETENTION_DAYS", 365), current: map[string]*metric{}, cumulative: map[string]*metric{},
+		timedWait: tokenTimedWait}, nil
 }
 
 // Event records something worth showing in the activity log; the error: not recorded (also
@@ -216,14 +220,16 @@ func (r *Recorder) receive(sender, packet string) {
 		// requests counted by their status
 		if _, op, ok := statsdLabel(name); ok && op == requestDuration {
 			r.timedStream(tokens)
-			status := statsdTag(fields[2:], "status")
-			// the request of an error.rejectua before it (its 503): the error counts it
+			status, route := statsdTag(fields[2:], "status"), statsdTag(fields[2:], "route")
+			// the token request of an error.rejectua before it (its 503): the error counts
+			// it. Only a 503 of the token route takes the mark, not another request's
+			// timer in between
 			ua := false
-			if status == "503" && tokens.rejectUA > 0 {
+			if route == tokenRoute && status == "503" && tokens.rejectUA > 0 {
 				tokens.rejectUA--
 				ua = true
 			}
-			switch route := statsdTag(fields[2:], "route"); {
+			switch {
 			case healthRoutes[route]:
 				r.currentMetric(healthChecksMetric).count++
 			case route == tokenRoute && !ua:
@@ -329,15 +335,22 @@ type pastKey struct {
 
 // addPast adds to a count of a minute already written, with r.mu held
 func (r *Recorder) addPast(minute int64, name string, n int64) {
+	r.addPastMetric(pastKey{minute, name}, metric{count: n})
+}
+
+func (r *Recorder) addPastMetric(k pastKey, m metric) {
 	if r.pastAt == nil {
-		r.pastAt = map[pastKey]int64{}
+		r.pastAt = map[pastKey]metric{}
 	}
-	r.pastAt[pastKey{minute, name}] += n
+	p := r.pastAt[k]
+	p.count += m.count
+	p.total += m.total
+	r.pastAt[k] = p
 }
 
 // drain: what to write, the counters of this minute and those added to minutes written
 // before
-func (r *Recorder) drain() (minute int64, current map[string]*metric, past map[pastKey]int64) {
+func (r *Recorder) drain() (minute int64, current map[string]*metric, past map[pastKey]metric) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
@@ -355,25 +368,46 @@ func (r *Recorder) TokensRefused() int64 {
 	return r.tokensRefusedTotal
 }
 
+// maxRequeued: the rows kept for the next flush while the database fails (about an
+// hour of a busy minute's); over it what failed is dropped
+const maxRequeued = 60 * maxMetricNames
+
+// flush writes the counters drained, in one transaction: all or none. On an error they
+// go back for the next flush, so a minute's count and the take-back of it (a negative
+// count of a minute written before) are never written one without the other for good
 func (r *Recorder) flush() {
 	minute, current, past := r.drain()
-	type row struct {
-		minute int64
-		name   string
-		m      metric
-	}
-	rows := make([]row, 0, len(current)+len(past))
+	rows := make(map[pastKey]metric, len(current)+len(past))
 	for name, m := range current {
-		rows = append(rows, row{minute, name, *m})
+		rows[pastKey{minute, name}] = *m
 	}
 	// the counts of minutes written before: the tokens refused in the minute of their
 	// verification, the token requests taken back (added: the upsert adds)
-	for k, n := range past {
-		rows = append(rows, row{k.minute, k.name, metric{count: n}})
+	for k, m := range past {
+		p := rows[k]
+		p.count += m.count
+		p.total += m.total
+		rows[k] = p
 	}
 	if len(rows) == 0 {
 		return
 	}
+	if err := r.write(rows); err != nil {
+		log.Printf("metrics: %v", err)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if len(r.pastAt)+len(rows) > maxRequeued {
+			log.Printf("metrics: %d rows not written, dropped", len(rows))
+			return
+		}
+		for k, m := range rows {
+			r.addPastMetric(k, m)
+		}
+	}
+}
+
+// write upserts the rows in one transaction
+func (r *Recorder) write(rows map[pastKey]metric) error {
 	upsert := `INSERT INTO ffs_metrics (minute, name, count, total) VALUES (?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE count = count + VALUES(count), total = total + VALUES(total)`
 	if r.db.postgres {
@@ -382,12 +416,17 @@ func (r *Recorder) flush() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for _, w := range rows {
-		if _, err := r.db.mine().ExecContext(ctx, upsert, w.minute, w.name, w.m.count, w.m.total); err != nil {
-			log.Printf("metrics: %v", err)
-			return
+	tx, err := r.db.mine().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	for k, m := range rows {
+		if _, err := tx.ExecContext(ctx, upsert, k.minute, k.name, m.count, m.total); err != nil {
+			tx.Rollback()
+			return err
 		}
 	}
+	return tx.Commit()
 }
 
 type pruneStatement struct {

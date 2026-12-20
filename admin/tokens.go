@@ -27,6 +27,8 @@ const (
 	// a sender quiet that long is dropped, its open verifications not counted (a Sync
 	// server restarted sends from another port, what it had buffered is gone)
 	tokenSenderIdle = 10 * time.Minute
+	// how long a new stream is given to send a timer before its verifications are paired
+	tokenTimedWait = 2 * time.Minute
 )
 
 // openToken: a verification without its token yet, when it came, and the minute the
@@ -42,6 +44,9 @@ type openToken struct {
 type tokenStream struct {
 	open []openToken
 	seen time.Time
+	// when the stream started: its verifications are refused only from r.timedWait on
+	// (tokenTimedWait), unless it times its requests by then
+	since time.Time
 	// the sender times its requests (syncstorage-rs 0.24, its first timer of any route):
 	// its token requests are counted from their timers (tokenRequest), not paired
 	timed bool
@@ -69,7 +74,7 @@ func (r *Recorder) tokenStream(sender string, now time.Time) *tokenStream {
 			}
 			delete(r.tokens, quiet)
 		}
-		s = &tokenStream{}
+		s = &tokenStream{since: now}
 		r.tokens[sender] = s
 	}
 	s.seen = now
@@ -156,6 +161,13 @@ func (r *Recorder) countRefused(minute int64) {
 // tokenDatagram ends a datagram of the sender, with r.mu held: the verifications open
 // for tokenWait are refused
 func (r *Recorder) tokenDatagram(s *tokenStream, now time.Time) {
+	// a new stream (the admin UI or the Sync server restarted, a sender dropped and back):
+	// not refused before it had the time to send a timer. A Sync server of 0.24 and later
+	// sends one with every request and health check, within seconds; only before 0.24 its
+	// open verifications wait that long, refused then in the minute of their verification
+	if !s.timed && now.Sub(s.since) < r.timedWait {
+		return
+	}
 	for len(s.open) > 0 && now.Sub(s.open[0].at) >= tokenWait {
 		r.refuseToken(s.open[0])
 		s.open = s.open[1:]

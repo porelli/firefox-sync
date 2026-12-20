@@ -397,7 +397,9 @@ func (t *errorTally) TrafficBetween(from, to int64) traffic {
 			// the token requests the recorder counted, else (the minutes of an admin UI from
 			// before it) those verified
 			if n, ok := t.tokenRequests[m]; ok {
-				sum.Requests += n
+				// never below 0: a take-back (a negative count) without its count, of
+				// datagrams the network dropped
+				sum.Requests += max(n, 0)
 			} else {
 				sum.Requests += t.verified[m]
 			}
