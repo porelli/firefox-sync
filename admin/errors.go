@@ -16,9 +16,16 @@ import (
 //   - a counter per client error of the storage API that it does not report to Sentry,
 //     named after the error: syncstorage.request.error.hawk.missing_header,
 //     syncstorage.request.validate.bad_bso_body... No tags, no endpoint, no status
-//   - nothing for its 5xx (a database down: the health checks see that), for 404 and
-//     412 (answers, not errors), nor for the errors of the tokenserver: the Sentry
-//     middleware of the combined server only counts the storage API's errors
+//   - nothing for its 5xx (a database down: the health checks see that), nor for 404 and
+//     412 (answers, not errors)
+//   - since 0.26 (mozilla-services/syncstorage-rs#2821, #2823) a counter per error of the
+//     tokenserver it does not report to Sentry, with the tokenserver's label from the
+//     tokenserver's socket: syncstorage.tokenserver.request.error.oauth (any 4xx: a bad or
+//     old token, an older generation or keys, a client state that does not fit),
+//     .request.error.resource_unavailable (503), .storage.pool.timeout. Not for what it
+//     reports (a 500: max users full, the allowlist, a database error). Before 0.26 the
+//     combined server counted only the storage API's errors. These are the tokens refused
+//     again (refusalDetail): a breakdown of them, not more errors
 //   - since 0.24 a timer per request, whatever it is (syncstorage.request.duration, tagged
 //     route, method, status): the health checks too (/__heartbeat__ of Docker's
 //     healthcheck every 30 s, of the admin UI every round, /__lbheartbeat__, /__version__).
@@ -62,8 +69,9 @@ var errorRules = []struct {
 	{"request.validate.", storageService, "400", "invalid request: "},
 	{"request.process.", storageService, "400", "invalid request: "},
 	{"request.store.", storageService, "400", "invalid request: "},
-	// the tokenserver's own labels: sent only by a tokenserver running alone
-	{"request.error.oauth", tokenService, "401", "OAuth token refused"},
+	// the tokenserver's own labels: sent by the combined server since 0.26, by a tokenserver
+	// running alone before. The tokens refused once more (refusalDetail)
+	{"request.error.oauth", tokenService, "4xx", "OAuth token refused"},
 	{"request.error.invalid_client_state", tokenService, "401", "client state does not fit"},
 	{"request.error.resource_unavailable", tokenService, "503", "unavailable"},
 	{"request.error.", "", "4xx", ""},
@@ -109,6 +117,25 @@ func classifyError(name string) (errorKind, bool) {
 	return errorKind{}, false
 }
 
+// refusalDetail: an error of the tokenserver (its label, or a rule of tokenService: the
+// jwt.error.* of its OAuth check, which then asks FxA: the token is refused, or it is
+// not), counted already in the tokens refused. A token request it fails was verified first (syncstorage.token_verification, sent before the
+// tokenserver checks the token's claims, the client state and the database) and gets no
+// token: the recorder counts it as refused, whatever the status, the 500s too, which have
+// no metric. Its error metric comes from the tokenserver's socket and buffer, apart from
+// the verification, so the two cannot be paired: the row of the metric is a breakdown of
+// the tokens refused, in neither the requests nor the errors, the alert, the chart or
+// Prometheus' ffs_sync_errors_total. (A request without a token at all, which the
+// tokenserver refuses before the verification, is counted nowhere: nor is it in the
+// requests)
+func refusalDetail(k errorKind) bool { return k.Service == tokenService }
+
+// countedError: an error metric counted in the errors (not a breakdown of the tokens refused)
+func countedError(name string) bool {
+	k, ok := classifyError(name)
+	return ok && !refusalDetail(k)
+}
+
 // isRequest: a request the storage API served (syncstorage.request.get_collections...,
 // counted when it reaches its handler), not one of its errors
 func isRequest(name string) bool {
@@ -138,6 +165,8 @@ type ErrorRow struct {
 	Metric string // its statsd name, "" for the tokens refused
 	Count  int64
 	Last   time.Time
+	// a breakdown of the tokens refused, not counted again (refusalDetail)
+	OfRefused bool
 }
 
 // errorTally adds up the metrics of a time span, per minute: the errors by kind and
@@ -184,12 +213,16 @@ func (t *errorTally) add(minute int64, name string, count int64) {
 		}
 		r := t.rows[name]
 		if r == nil {
-			r = &ErrorRow{errorKind: k, Metric: name}
+			r = &ErrorRow{errorKind: k, Metric: name, OfRefused: refusalDetail(k)}
 			t.rows[name] = r
 		}
 		r.Count += count
 		if at := time.UnixMilli(minute); at.After(r.Last) {
 			r.Last = at
+		}
+		if r.OfRefused {
+			// in the tokens refused, their verification in the requests
+			return
 		}
 		// they failed before a handler: not in the requests yet
 		tr.Requests += count
@@ -467,7 +500,9 @@ func (h *Health) ErrorRate() *ErrorRate {
 // errorTotals: the errors since the start of the admin UI by kind, for Prometheus: the
 // statsd counters. Not the tokens refused: verified minus issued goes down when the
 // token of a verification comes in the next datagram, which a counter must not (a
-// reset for rate()); Prometheus subtracts the two ffs_statsd_total itself
+// reset for rate()); Prometheus subtracts the two ffs_statsd_total itself. Nor their
+// breakdown (the tokenserver's errors), which that difference counts already: those are
+// in ffs_statsd_total
 func errorTotals(cumulative map[string]metric) []ErrorRow {
 	t := newErrorTally()
 	for name, m := range cumulative {
@@ -475,7 +510,7 @@ func errorTotals(cumulative map[string]metric) []ErrorRow {
 	}
 	list := make([]ErrorRow, 0, len(t.rows))
 	for _, r := range t.Rows() {
-		if r.Metric != "" {
+		if r.Metric != "" && !r.OfRefused {
 			list = append(list, r)
 		}
 	}

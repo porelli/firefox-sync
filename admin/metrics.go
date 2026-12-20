@@ -426,14 +426,15 @@ type MetricTotal struct {
 }
 
 // series of the activity charts: which metrics each sums. The errors are those of
-// errors.go, with the tokens refused of each minute
+// errors.go, with the tokens refused of each minute (not the tokenserver's errors, a
+// breakdown of those)
 var chartSeries = []struct {
 	title string
 	match func(name string) bool
 }{
 	{"Sync requests", isRequest},
 	{"Sync tokens issued", func(name string) bool { return name == tokenIssued }},
-	{"Errors", func(name string) bool { _, ok := classifyError(name); return ok }},
+	{"Errors", countedError},
 }
 
 // errorSeries: the chart the tokens refused are added to

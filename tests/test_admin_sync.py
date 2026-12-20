@@ -504,9 +504,21 @@ def error_count(page, metric):
     return int(row.group(1)) if row else 0
 
 
+def error_rows(page):
+    """The kinds of the errors of an activity page: {metric: (count, a breakdown of the tokens refused)}"""
+    table = page.split('id="errors"')[1].split("</table>")[0]
+    rows = re.findall(r'<tr data-metric="([^"]+)"><td>[^<]*</td><td>[^<]*</td><td>[^<]*</td><td>(\d+)</td><td>[^<]*</td><td>(.*?)</td></tr>', table)
+    return {metric: (int(count), "in the tokens refused, not counted again" in last) for metric, count, last in rows}
+
+
+# syncstorage-rs 0.26's own count of the tokens it refused (mozilla-services/syncstorage-rs#2823),
+# from the tokenserver's socket: its buffer goes out with the pool's gauges, every 10 s or so
+TOKENSERVER_REFUSED = "syncstorage.tokenserver.request.error.oauth"
+
+
 def test_errors_by_kind(admin, alice):
     # the statsd names syncstorage-rs counts them by (admin/testdata/statsd-packets.jsonl)
-    kinds = ("syncstorage.request.error.hawk.missing_header", "syncstorage.request.validate.bad_bso_body", "tokens refused")
+    kinds = ("syncstorage.request.error.hawk.missing_header", "syncstorage.request.validate.bad_bso_body", "tokens refused", TOKENSERVER_REFUSED)
     before = {k: error_count(admin.get("/activity"), k) for k in kinds}
     # a request without Hawk, an item that is no string, a token of an older generation
     path = urlparse.urlparse(alice.endpoint).path
@@ -525,6 +537,11 @@ def test_errors_by_kind(admin, alice):
             break
         time.sleep(3)
     assert all(counts[k] > before[k] for k in kinds), (before, counts, page.split('id="errors"')[1][:3000])
+    # the token refused once: the tokenserver's row is a breakdown, in neither the errors nor the chart
+    rows = error_rows(page)
+    assert rows[TOKENSERVER_REFUSED][1] and not rows["tokens refused"][1], rows
+    errors_total = int(re.search(r"Errors <strong>(\d+)</strong>", page).group(1))
+    assert errors_total == sum(n for n, of_refused in rows.values() if not of_refused), (errors_total, rows)
     errors = page.split('id="errors"')[1].split("</table>")[0]
     for row in ("<td>Hawk authentication: missing header</td><td>401</td><td>Sync storage</td>",
                 "<td>invalid request: bad bso body</td><td>400</td><td>Sync storage</td>", "<td>tokens refused</td><td>401, 500</td><td>Tokenserver</td>"):
@@ -534,8 +551,10 @@ def test_errors_by_kind(admin, alice):
     metrics = requests.get(f"{ADMIN}/metrics", headers={"Authorization": f"Bearer {METRICS_TOKEN}"}, timeout=30).text
     for kind, status, service in (("request.error.hawk.missing_header", "401", "Sync storage"), ("request.validate.bad_bso_body", "400", "Sync storage")):
         assert re.search(r'^ffs_sync_errors_total\{service="' + service + '",status="' + status + '",kind="' + re.escape(kind) + r'"\} [1-9]', metrics, re.M), (kind, metrics[-3000:])
-    # the tokens refused: no counter (verified minus issued goes down), the two to subtract
-    assert 'kind="tokens_refused"' not in metrics, metrics[-3000:]
+    # the tokens refused: no counter (verified minus issued goes down), the two to subtract;
+    # nor the tokenserver's count of them (in ffs_statsd_total)
+    assert 'kind="tokens_refused"' not in metrics and 'service="Tokenserver"' not in metrics, metrics[-3000:]
+    assert re.search(r'^ffs_statsd_total\{name="syncstorage_tokenserver_request_error_oauth"\} [1-9]', metrics, re.M), metrics[-3000:]
     verified, issued = (int(re.search(r'^ffs_statsd_total\{name="syncstorage_token_' + n + r'"\} (\d+)$', metrics, re.M).group(1)) for n in ("verification", "creation"))
     assert verified > issued, (verified, issued)
     # a handful of errors: no spike (ADMIN_ERROR_RATE_MIN_ERRORS 20)
