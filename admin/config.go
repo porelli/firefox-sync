@@ -172,6 +172,9 @@ func linkGuardValue(guard string, n int, d deployment) string {
 	case linkGuardOff:
 		return "allow: linked to the account of the email, password or not, without asking for it"
 	case linkGuardPending:
+		if n == linkGuardUnknown {
+			return "allow, not applied yet as far as the admin UI can tell (" + linkGuardCount(n) + "): " + d.policyAgain()
+		}
 		return "allow, not applied yet (the triggers still refuse): " + d.policyAgain()
 	}
 	return fmt.Sprintf("link guard missing (refuse, but %s): %s", linkGuardCount(n), d.policyAgain())

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -235,6 +238,33 @@ func TestLinkGuardFunctionMissing(t *testing.T) {
 	if len(list) == 0 || !strings.Contains(list[0].Text, "Link guard missing: FXA_SSO_LINK_EXISTING=refuse, but its check (the function ffs.link_guard_triggers) is not in the accounts database yet, or the admin UI may not run it yet") ||
 		!strings.Contains(list[0].Text, "run fxa-policy again") {
 		t.Errorf("%v", list)
+	}
+	// allow with the check unknown: not said to refuse
+	page := configPage(t, true, func(a *App, f *fakeFxa) { a.linkExisting, f.linkFunctionErr = linkExistingAllow, 1370 })
+	if !strings.Contains(page, "allow, not applied yet as far as the admin UI can tell (its check (the function ffs.link_guard_triggers) is not in the accounts database yet, or the admin UI may not run it yet): run fxa-policy again") ||
+		strings.Contains(page, "still refuse") {
+		t.Error("allow without the function: the configuration page")
+	}
+	list = needsAttention(attentionInput{fxa: true, linkGuard: linkGuardPending, linkGuardTriggers: linkGuardUnknown, pruneLastRan: time.Now()})
+	if len(list) == 0 || !strings.Contains(list[0].Text, "FXA_SSO_LINK_EXISTING=allow is not applied yet (as far as the admin UI can tell: its check") || strings.Contains(list[0].Text, "still refuse") {
+		t.Errorf("allow without the function: %v", list)
+	}
+	list = needsAttention(attentionInput{fxa: true, linkGuard: linkGuardPending, linkGuardTriggers: 2, pruneLastRan: time.Now()})
+	if len(list) == 0 || !strings.Contains(list[0].Text, "(the link guard's triggers still refuse)") {
+		t.Errorf("allow with both triggers: %v", list)
+	}
+	// logged once per error, with what the database said (the user it names)
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	db := (&fakeFxa{linkFunctionErr: 1370}).db("")
+	for range 3 {
+		if n, err := db.LinkGuardTriggers(t.Context()); err != nil || n != linkGuardUnknown {
+			t.Fatal(n, err)
+		}
+	}
+	if got := buf.String(); strings.Count(got, "the link guard's check (ffs.link_guard_triggers): Error 1370") != 1 || !strings.Contains(got, "'ffs_admin'@'%'") {
+		t.Errorf("logged: %q", got)
 	}
 	// any other error stays one
 	f := &fakeFxa{linkFunctionErr: 1045}

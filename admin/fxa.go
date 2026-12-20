@@ -31,6 +31,8 @@ type FxaDB struct {
 
 	mu     sync.Mutex
 	logged string // logOnce
+	// the last error of the link guard's check taken as its function missing (LinkGuardTriggers)
+	linkGuardLogged string
 }
 
 // logOnce logs a message of the overview when it differs from the last one, not on every load
@@ -157,6 +159,14 @@ func (f *FxaDB) LinkGuardTriggers(ctx context.Context) (int, error) {
 	var n int
 	if err := f.db.QueryRowContext(ctx, "SELECT ffs.link_guard_triggers()").Scan(&n); err != nil {
 		if linkGuardFunctionMissing(err) {
+			// once per error, not every load: a grant missing for good (another user, a grant
+			// removed) leaves its trace with the user the database names
+			f.mu.Lock()
+			if msg := err.Error(); msg != f.linkGuardLogged {
+				log.Printf("the link guard's check (ffs.link_guard_triggers): %s; shown as link guard missing until fxa-policy makes and grants it to ffs_admin", msg)
+				f.linkGuardLogged = msg
+			}
+			f.mu.Unlock()
 			return linkGuardUnknown, nil
 		}
 		return 0, err
