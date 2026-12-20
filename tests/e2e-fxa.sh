@@ -1384,7 +1384,9 @@ guard_definer=$(fxa_sql "SELECT DEFINER FROM information_schema.triggers WHERE t
 guard_body=$(fxa_sql "SELECT HEX(ACTION_STATEMENT) FROM information_schema.triggers WHERE trigger_schema = 'fxa' AND trigger_name = 'ffs_link_guard_update'" \
   | python3 -c 'import sys; b = bytes.fromhex(sys.stdin.read().strip()).decode(); print(b.replace("BEGIN", "begin", 1) if b.startswith("BEGIN") else "")')
 fxa_sql "DROP TRIGGER fxa.ffs_link_guard_update" > /dev/null
-fxa_sql "CREATE DEFINER = '${guard_definer%@*}'@'${guard_definer##*@}' TRIGGER fxa.ffs_link_guard_update BEFORE UPDATE ON fxa.linkedAccounts FOR EACH ROW ${guard_body}" > /dev/null
+# (the client splits at each ; of the body otherwise: another delimiter, as for any CREATE TRIGGER)
+fxa_sql "DELIMITER //
+CREATE DEFINER = '${guard_definer%@*}'@'${guard_definer##*@}' TRIGGER fxa.ffs_link_guard_update BEFORE UPDATE ON fxa.linkedAccounts FOR EACH ROW ${guard_body} //" > /dev/null
 check "$([ -n "${guard_body}" ] && echo 1) $(link_guard) $(fxa_sql "SELECT DEFINER = '${guard_definer}' AND LEFT(ACTION_STATEMENT, 5) = BINARY 'begin' FROM information_schema.triggers WHERE trigger_schema = 'fxa' AND trigger_name = 'ffs_link_guard_update'") $(as_ffs_admin 'SELECT ffs.link_guard_triggers()')" "1 2 1 1" \
   "the link guard's update trigger made again by its own DEFINER, its body in another case only (begin): ffs.link_guard_triggers() counts only the other one"
 dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
