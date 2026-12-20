@@ -559,8 +559,10 @@ def test_errors_by_kind(admin, alice):
     metrics = requests.get(f"{ADMIN}/metrics", headers={"Authorization": f"Bearer {METRICS_TOKEN}"}, timeout=30).text
     for kind, status, service in (("request.error.hawk.missing_header", "401", "Sync storage"), ("request.validate.bad_bso_body", "400", "Sync storage")):
         assert re.search(r'^ffs_sync_errors_total\{service="' + service + '",status="' + status + '",kind="' + re.escape(kind) + r'"\} [1-9]', metrics, re.M), (kind, metrics[-3000:])
-    # the tokens refused: no counter of their own; nor the tokenserver's count of them
-    # (in ffs_statsd_total)
+    # the tokens refused: a counter of their own, both of this test in it; not in the
+    # errors by kind, nor the tokenserver's count of them (in ffs_statsd_total)
+    refused = re.search(r"^ffs_sync_tokens_refused_total (\d+)$", metrics, re.M)
+    assert refused and int(refused.group(1)) >= 2, metrics[-3000:]
     assert 'kind="tokens_refused"' not in metrics and 'service="Tokenserver"' not in metrics, metrics[-3000:]
     assert re.search(r'^ffs_statsd_total\{name="syncstorage_tokenserver_request_error_oauth"\} [1-9]', metrics, re.M), metrics[-3000:]
     verified, issued = (int(re.search(r'^ffs_statsd_total\{name="syncstorage_token_' + n + r'"\} (\d+)$', metrics, re.M).group(1)) for n in ("verification", "creation"))

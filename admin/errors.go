@@ -40,12 +40,16 @@ import (
 //     one per token issued (syncstorage.token_creation): the difference is the tokens
 //     refused (a bad or old token, an old generation or keys, a client state that does
 //     not fit, max users full, a database error). Before 0.24 the recorder pairs them in
-//     the order they came (tokens.go) and keeps the refused ones (tokensRefusedMetric).
-//     From 0.24 it counts every token request from its timer instead
-//     (syncstorage.request.duration of tokenRoute: tokenRequestsMetric), a refused one by
-//     its status (400 and up: tokensRefusedMetric, and tokensRefusedStatusMetric<status>): exact,
-//     also a request with no token at all, which the tokenserver refuses before its
-//     verification
+//     the order they came (tokens.go), counts a token request per verification
+//     (tokenRequestsMetric) and keeps the refused ones (tokensRefusedMetric). From a
+//     sender's first timer (0.24) it counts every GET of tokenRoute from its timer instead
+//     (syncstorage.request.duration: tokenRequestsMetric), a refused one by its status
+//     (400 to 599: tokensRefusedMetric, and tokensRefusedStatusMetric<status>), also a
+//     request with no token at all, which the tokenserver refuses before its verification.
+//     Not another method (405) or application (404): probes, not Firefox. Nor the 503 of an
+//     old Firefox for iOS refused by its user agent: its error.rejectua counts it. The
+//     recorder writes a tokenRequestsMetric row with every datagram of the Sync server's
+//     buffer (0 too), so a minute it recorded never falls back to the verifications
 
 const (
 	storageService = "Sync storage"
@@ -184,6 +188,9 @@ const (
 	tokensRefusedStatusMetric = "ffs.tokens_refused."
 	// the route of the token requests, as syncstorage-rs tags their timer
 	tokenRoute = "/1.0/{application}/{version}"
+	// the error of an old Firefox for iOS refused by its user agent, before any route: on
+	// the token route its timer's 503 is not counted again (Recorder.receive)
+	rejectedUA = "syncstorage.error.rejectua"
 )
 
 // ownMetric: one of the admin UI's own counts, never a sender's line
@@ -212,8 +219,9 @@ type errorTally struct {
 	rows map[string]*ErrorRow
 	// per minute (ms): the token requests verified and the tokens issued
 	verified, issued map[int64]int64
-	// per minute: the token requests the recorder counted from their timers
-	// (tokenRequestsMetric): in the requests instead of the verifications of that minute
+	// per minute: the token requests the recorder counted (tokenRequestsMetric, a row in
+	// every minute it recorded): in the requests instead of the verifications of that
+	// minute, which count only for the minutes of an admin UI from before it
 	tokenRequests map[int64]int64
 	// the statuses of the tokens refused (tokensRefusedStatusMetric)
 	statuses map[string]bool
@@ -386,7 +394,8 @@ func (t *errorTally) TrafficBetween(from, to int64) traffic {
 	var sum traffic
 	for m, tr := range t.minutes {
 		if m >= from && m < to {
-			// the token requests: of their timers, else (before 0.24) those verified
+			// the token requests the recorder counted, else (the minutes of an admin UI from
+			// before it) those verified
 			if n, ok := t.tokenRequests[m]; ok {
 				sum.Requests += n
 			} else {
@@ -563,9 +572,9 @@ func (h *Health) ErrorRate() *ErrorRate {
 }
 
 // errorTotals: the errors since the start of the admin UI by kind, for Prometheus: the
-// statsd counters. Not the tokens refused: verified minus issued goes down when the
-// token of a verification comes in the next datagram, which a counter must not (a
-// reset for rate()); Prometheus subtracts the two ffs_statsd_total itself. Nor the
+// statsd counters. Not the tokens refused: a minute's count of them can come after the
+// minute (in the minute of a verification written before), so they have a counter of
+// their own (Recorder.TokensRefused, ffs_sync_tokens_refused_total). Nor the
 // tokenserver's own count (refusalDetail) and the verification attempts: those are in
 // ffs_statsd_total
 func errorTotals(cumulative map[string]metric) []ErrorRow {

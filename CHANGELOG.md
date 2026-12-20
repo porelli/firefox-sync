@@ -8,6 +8,8 @@ What changed for those who run firefox-sync. A release gets the entries of Unrel
 
 ### Added
 
+- Admin UI: Prometheus `ffs_sync_tokens_refused_total`, the token requests the Sync server refused, as the Activity page counts them. It replaces subtracting `syncstorage_token_creation` from `syncstorage_token_verification` in `ffs_statsd_total`, which missed the requests without a token. See [Prometheus](docs/admin/monitoring.md#prometheus).
+
 ### Changed
 
 - The reverse proxy's files of `proxy/` (nginx, Caddy, the bundled Caddy, Traefik's file provider and labels) answer the Sync server's `/__error__` with 404. That route is upstream's test of its error reporting: open to anyone, each request writes an error to the Sync server's log. Traefik's Sync router gets an explicit priority, the length of its old rule, so it ranks against your other routers as before. Run `./prepare_environment.sh --render-proxy` and reload your proxy to get it. With your own proxy or an Ingress controller, block it the same way: see [The error test route](docs/reverse-proxy.md#the-error-test-route).
@@ -19,7 +21,7 @@ What changed for those who run firefox-sync. A release gets the entries of Unrel
 
 ### Fixed
 
-- Admin UI, with syncstorage-rs 0.26: a token the Sync server refused counted as two errors and two requests. 0.26 counts the tokenserver's errors itself (`syncstorage.tokenserver.request.error.oauth` and others), and the admin UI added them to the tokens refused it already counts. The tokens refused now count from the timer of each token request (syncstorage-rs 0.24 and later), so every refused request is counted once, a request without any token too, which was not counted before. The Activity page shows the tokenserver's own counts as an overlapping count by kind, and leaves them out of the errors, the Errors chart, the error-rate alert and `ffs_sync_errors_total`. Their counts stay in `ffs_statsd_total`. So does `jwt.error.*`, the tokenserver's own check of a token, which was counted as an error even when your accounts server then accepted the token: it shows as a verification attempt, counted nowhere. See [Errors and growth](docs/admin/monitoring.md#errors-and-growth).
+- Admin UI, with syncstorage-rs 0.26: a token the Sync server refused counted as two errors and two requests. 0.26 counts the tokenserver's errors itself (`syncstorage.tokenserver.request.error.oauth` and others), and the admin UI added them to the tokens refused it already counts. The tokens refused now count from the timer of each token request (syncstorage-rs 0.24 and later), so every refused request is counted once, a request without any token too, which was not counted before. Only Firefox's `GET`s count, not probes of the token URL (404, 405), and an old Firefox for iOS refused by its user agent counts once, as `Firefox version refused`. A token request whose verification and timer came in different minutes counts as one request, not two. The Activity page shows the tokenserver's own counts as an overlapping count by kind, and leaves them out of the errors, the Errors chart, the error-rate alert and `ffs_sync_errors_total`. Their counts stay in `ffs_statsd_total`. So does `jwt.error.*`, the tokenserver's own check of a token, which was counted as an error even when your accounts server then accepted the token: it shows as a verification attempt, counted nowhere. See [Errors and growth](docs/admin/monitoring.md#errors-and-growth).
 
 ### Security
 

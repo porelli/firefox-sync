@@ -45,10 +45,13 @@ type Recorder struct {
 	mu       sync.Mutex
 	current  map[string]*metric
 	received time.Time // last statsd packet
-	// the verifications without a token yet, per sender (tokens.go), and the tokens
-	// refused of minutes already written
-	tokens    map[string]*tokenStream
-	refusedAt map[int64]int64
+	// the verifications without a token yet, per sender (tokens.go), and the counts of
+	// minutes already written (the tokens refused of a verification of then, the token
+	// requests taken back from then)
+	tokens map[string]*tokenStream
+	pastAt map[pastKey]int64
+	// the tokens refused since the start, for Prometheus (ffs_sync_tokens_refused_total)
+	tokensRefusedTotal int64
 	// the time (the tests set it)
 	clock func() time.Time
 	// since the start, for Prometheus (counters only grow)
@@ -206,14 +209,25 @@ func (r *Recorder) receive(sender, packet string) {
 			continue
 		}
 		r.tokenLine(tokens, name, now)
+		if name == rejectedUA {
+			tokens.rejectUA = min(tokens.rejectUA+int64(value), maxOpenTokens)
+		}
 		// the timer of every request: those of the health checks counted apart, the token
 		// requests counted by their status
 		if _, op, ok := statsdLabel(name); ok && op == requestDuration {
+			r.timedStream(tokens)
+			status := statsdTag(fields[2:], "status")
+			// the request of an error.rejectua before it (its 503): the error counts it
+			ua := false
+			if status == "503" && tokens.rejectUA > 0 {
+				tokens.rejectUA--
+				ua = true
+			}
 			switch route := statsdTag(fields[2:], "route"); {
 			case healthRoutes[route]:
 				r.currentMetric(healthChecksMetric).count++
-			case route == tokenRoute:
-				r.tokenRequest(tokens, statsdTag(fields[2:], "status"))
+			case route == tokenRoute && !ua:
+				r.tokenRequest(statsdTag(fields[2:], "method"), status)
 			}
 		}
 		rate := 1.0
@@ -254,8 +268,11 @@ func (r *Recorder) receive(sender, packet string) {
 	// a row every minute the Sync server's own buffer (not the tokenserver's,
 	// syncstorage.tokenserver.) sent something, 0 too: the minutes of the tokens refused
 	// counted here (errorTally.refused)
+	// and of the token requests (errorTally.TrafficBetween): a minute with a verification
+	// whose timer comes in a later datagram counts no request of it
 	if own {
 		r.currentMetric(tokensRefusedMetric)
+		r.currentMetric(tokenRequestsMetric)
 	}
 	r.tokenDatagram(tokens, now)
 }
@@ -304,33 +321,55 @@ func (r *Recorder) run(ctx context.Context) {
 	}
 }
 
-// drain: what to write, the counters of this minute and the tokens refused of minutes
-// written before
-func (r *Recorder) drain() (minute int64, current map[string]*metric, refusedAt map[int64]int64) {
+// pastKey: a count of a minute already written
+type pastKey struct {
+	minute int64
+	name   string
+}
+
+// addPast adds to a count of a minute already written, with r.mu held
+func (r *Recorder) addPast(minute int64, name string, n int64) {
+	if r.pastAt == nil {
+		r.pastAt = map[pastKey]int64{}
+	}
+	r.pastAt[pastKey{minute, name}] += n
+}
+
+// drain: what to write, the counters of this minute and those added to minutes written
+// before
+func (r *Recorder) drain() (minute int64, current map[string]*metric, past map[pastKey]int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
 	minute = now.Unix() / 60 * 60 * 1000
-	current, refusedAt = r.current, r.refusedAt
-	r.current, r.refusedAt = map[string]*metric{}, nil
+	current, past = r.current, r.pastAt
+	r.current, r.pastAt = map[string]*metric{}, nil
 	r.tokensWritten(minute, now)
-	return minute, current, refusedAt
+	return minute, current, past
+}
+
+// TokensRefused: the tokens refused since the start (only grows)
+func (r *Recorder) TokensRefused() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tokensRefusedTotal
 }
 
 func (r *Recorder) flush() {
-	minute, current, refusedAt := r.drain()
+	minute, current, past := r.drain()
 	type row struct {
 		minute int64
 		name   string
 		m      metric
 	}
-	rows := make([]row, 0, len(current)+len(refusedAt))
+	rows := make([]row, 0, len(current)+len(past))
 	for name, m := range current {
 		rows = append(rows, row{minute, name, *m})
 	}
-	// the tokens refused of the minutes their verifications were written in
-	for at, n := range refusedAt {
-		rows = append(rows, row{at, tokensRefusedMetric, metric{count: n}})
+	// the counts of minutes written before: the tokens refused in the minute of their
+	// verification, the token requests taken back (added: the upsert adds)
+	for k, n := range past {
+		rows = append(rows, row{k.minute, k.name, metric{count: n}})
 	}
 	if len(rows) == 0 {
 		return

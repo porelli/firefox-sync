@@ -42,9 +42,15 @@ type openToken struct {
 type tokenStream struct {
 	open []openToken
 	seen time.Time
-	// the sender times its requests (syncstorage-rs 0.24): its token requests are counted
-	// from their timers (tokenRequest), not paired
+	// the sender times its requests (syncstorage-rs 0.24, its first timer of any route):
+	// its token requests are counted from their timers (tokenRequest), not paired
 	timed bool
+	// before: the token requests counted from its verifications, per minute written (0:
+	// the minute being recorded), those of the last tokenSenderIdle. Taken back when it
+	// turns out to time them (timedStream): their timers come after
+	counted map[int64]int64
+	// error.rejectua seen whose request's timer (a 503) has not come yet
+	rejectUA int64
 }
 
 // tokenStream of a sender, with r.mu held
@@ -82,6 +88,12 @@ func (r *Recorder) tokenLine(s *tokenStream, name string, now time.Time) {
 	}
 	switch name {
 	case tokenVerified:
+		// a token request, until the sender turns out to time them
+		r.currentMetric(tokenRequestsMetric).count++
+		if s.counted == nil {
+			s.counted = map[int64]int64{}
+		}
+		s.counted[0]++
 		if len(s.open) >= maxOpenTokens {
 			r.refuseToken(s.open[0])
 			s.open = s.open[1:]
@@ -94,18 +106,51 @@ func (r *Recorder) tokenLine(s *tokenStream, name string, now time.Time) {
 	}
 }
 
-// tokenRequest counts the timer of a token request (syncstorage.request.duration of
-// tokenRoute, sent when the request ends, whatever the outcome), with r.mu held: a token
-// request, and refused with a status of 400 and up. Exact, a request without a token too
-// (refused before its verification). The sender's verifications are no longer paired: the
-// one still open is this request's, which its timer counts
-func (r *Recorder) tokenRequest(s *tokenStream, status string) {
+// timedStream: the sender sent a timer (syncstorage.request.duration, syncstorage-rs 0.24),
+// with r.mu held. From its first one its verifications are no longer paired nor counted:
+// the open ones and those counted (s.counted) are of requests whose timers come after
+// (the same buffer, in order), so their counts are taken back
+func (r *Recorder) timedStream(s *tokenStream) {
+	if s.timed {
+		return
+	}
 	s.timed, s.open = true, nil
+	for m, n := range s.counted {
+		if m == 0 {
+			r.currentMetric(tokenRequestsMetric).count -= n
+		} else {
+			r.addPast(m, tokenRequestsMetric, -n)
+		}
+	}
+	s.counted = nil
+}
+
+// tokenRequest counts the timer of a token request (syncstorage.request.duration of
+// tokenRoute, sent when the request ends, whatever the outcome), with r.mu held. Firefox
+// asks for a token with a GET: not a request of Firefox, another method (405) or another
+// application or version (404), probes of the URL. Refused with a status of 400 to 599:
+// a request without a token too (refused before its verification)
+func (r *Recorder) tokenRequest(method, status string) {
+	code, err := strconv.Atoi(status)
+	if method != "GET" || code == 404 || code == 405 {
+		return
+	}
 	r.currentMetric(tokenRequestsMetric).count++
-	if code, err := strconv.Atoi(status); err == nil && code >= 400 {
-		r.currentMetric(tokensRefusedMetric).count++
+	if err == nil && code >= 400 && code <= 599 {
+		r.countRefused(0)
 		r.currentMetric(tokensRefusedStatusMetric+strconv.Itoa(code)).count++
 	}
+}
+
+// countRefused counts a token refused in a minute written (0: the one being recorded),
+// with r.mu held
+func (r *Recorder) countRefused(minute int64) {
+	r.tokensRefusedTotal++
+	if minute == 0 {
+		r.currentMetric(tokensRefusedMetric).count++
+		return
+	}
+	r.addPast(minute, tokensRefusedMetric, 1)
 }
 
 // tokenDatagram ends a datagram of the sender, with r.mu held: the verifications open
@@ -120,14 +165,7 @@ func (r *Recorder) tokenDatagram(s *tokenStream, now time.Time) {
 // refuseToken counts a token refused in the minute its verification was written in,
 // with r.mu held
 func (r *Recorder) refuseToken(t openToken) {
-	if t.minute == 0 {
-		r.currentMetric(tokensRefusedMetric).count++
-		return
-	}
-	if r.refusedAt == nil {
-		r.refusedAt = map[int64]int64{}
-	}
-	r.refusedAt[t.minute]++
+	r.countRefused(t.minute)
 }
 
 // tokensWritten: the open verifications are in the minute being written, with r.mu
@@ -141,6 +179,15 @@ func (r *Recorder) tokensWritten(minute int64, now time.Time) {
 		for i := range s.open {
 			if s.open[i].minute == 0 {
 				s.open[i].minute = minute
+			}
+		}
+		if n := s.counted[0]; n > 0 {
+			delete(s.counted, 0)
+			s.counted[minute] += n
+		}
+		for m := range s.counted {
+			if m != 0 && m < minute-tokenSenderIdle.Milliseconds() {
+				delete(s.counted, m)
 			}
 		}
 	}

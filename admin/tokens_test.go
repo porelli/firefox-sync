@@ -33,12 +33,12 @@ func newTokenTest() *tokenTest {
 func (tt *tokenTest) send(d time.Duration, sender, packet string) int64 {
 	tt.now = tt.now.Add(d)
 	tt.r.receive(sender, packet)
-	minute, current, refusedAt := tt.r.drain()
+	minute, current, past := tt.r.drain()
 	for name, m := range current {
 		tt.tally.add(minute, name, m.count)
 	}
-	for at, n := range refusedAt {
-		tt.tally.add(at, tokensRefusedMetric, n)
+	for k, n := range past {
+		tt.tally.add(k.minute, k.name, n)
 	}
 	n, _, _ := tt.tally.refused()
 	return n
@@ -246,5 +246,75 @@ func TestTokensRefusedTraffic(t *testing.T) {
 	from := tt.minute() - 60000
 	if tr := tt.tally.TrafficBetween(from, from+60000); tr.Errors != 1 || tr.Requests != 2 {
 		t.Errorf("%+v", tr)
+	}
+}
+
+// tokenTimer: the timer of a token request (syncstorage-rs 0.24 and later)
+func tokenTimer(method, status string) string {
+	return fmt.Sprintf("syncstorage.request.duration:3|ms|#route:/1.0/{application}/{version},method:%s,status:%s\n", method, status)
+}
+
+const lineHeartbeat = "syncstorage.request.duration:1|ms|#route:/__heartbeat__,method:GET,status:200\n"
+
+// TestTokenRequestsOfSplitMinutes: a timed sender's verification in one minute, its token
+// and timer in the next: one request, not one per minute (the review's 5 for 4). Also
+// for a sender whose first timer comes after a verification, and next to a sender
+// without timers (before 0.24, a rolling upgrade)
+func TestTokenRequestsOfSplitMinutes(t *testing.T) {
+	for _, first := range []string{lineHeartbeat, ""} {
+		tt := newTokenTest()
+		if first != "" {
+			tt.send(time.Minute, "sync:1", first)
+		}
+		// request A verified in minute 1, a storage request
+		tt.send(time.Minute, "sync:1", lineGet+lineVerified)
+		// A's token and timer in minute 2; request B refused, a storage request
+		tt.send(time.Minute, "sync:1", lineIssued+tokenTimer("GET", "200")+lineVerified+tokenTimer("GET", "401")+lineGet)
+		if tr := tt.tally.Traffic(); tr.Requests != 4 || tr.Errors != 1 {
+			t.Errorf("first %q: %+v, want 4 requests (2 token requests, 2 storage), 1 error", first, tr)
+		}
+		if n := tt.r.TokensRefused(); n != 1 {
+			t.Errorf("first %q: Prometheus counter %d", first, n)
+		}
+	}
+	// a sender without timers next to it: its token requests by their verifications
+	tt := newTokenTest()
+	tt.send(time.Minute, "sync:1", lineHeartbeat)
+	tt.send(time.Second, "sync:1", lineVerified+lineIssued+tokenTimer("GET", "200"))
+	tt.send(time.Second, "old:1", lineVerified+lineIssued+lineVerified+lineIssued+lineGet)
+	if tr := tt.tally.Traffic(); tr.Requests != 4 || tr.Errors != 0 {
+		t.Errorf("mixed versions: %+v, want 4 requests", tr)
+	}
+}
+
+// TestTokenTimersCounted: only Firefox's GETs are token requests (not a probe's POST,
+// 405, nor another application, 404); refused from 400 to 599 only; the 503 of an old
+// Firefox for iOS refused by its user agent counted once, as error.rejectua
+func TestTokenTimersCounted(t *testing.T) {
+	tt := newTokenTest()
+	tt.send(time.Minute, "sync:1", tokenTimer("POST", "405")+tokenTimer("HEAD", "200")+tokenTimer("GET", "404")+tokenTimer("GET", "405"))
+	if tr := tt.tally.Traffic(); tr.Requests != 0 || tr.Errors != 0 {
+		t.Errorf("probes: %+v", tr)
+	}
+	tt.send(time.Second, "sync:1", tokenTimer("GET", "600")+tokenTimer("GET", "abc")+tokenTimer("GET", "399"))
+	if tr := tt.tally.Traffic(); tr.Requests != 3 || tr.Errors != 0 {
+		t.Errorf("statuses out of 400-599: %+v", tr)
+	}
+	for name := range tt.r.current {
+		if strings.HasPrefix(name, tokensRefusedStatusMetric) {
+			t.Errorf("status name %s", name)
+		}
+	}
+	tt.send(time.Second, "sync:1", "syncstorage.error.rejectua:1|c\n"+tokenTimer("GET", "503")+tokenTimer("GET", "503"))
+	if tr := tt.tally.Traffic(); tr.Requests != 5 || tr.Errors != 2 {
+		t.Errorf("rejectua: %+v, want 5 requests (one more refused, one rejected by its user agent), 2 errors", tr)
+	}
+	if n := tt.r.TokensRefused(); n != 1 {
+		t.Errorf("Prometheus counter %d", n)
+	}
+	app := testApp()
+	app.rec = tt.r
+	if out := prometheusText(t, app); !strings.Contains(out, "\n# TYPE ffs_sync_tokens_refused_total counter\nffs_sync_tokens_refused_total 1\n") {
+		t.Errorf("Prometheus: %s", out)
 	}
 }

@@ -166,10 +166,12 @@ func (a *App) prometheus(w http.ResponseWriter, r *http.Request) {
 	}
 	// what the Sync server sent since the admin UI started
 	cumulative := a.rec.Cumulative()
-	b.WriteString("# HELP ffs_sync_errors_total Errors of the Sync server by kind since the admin UI started (the tokens refused: ffs_statsd_total of syncstorage_token_verification minus syncstorage_token_creation)\n# TYPE ffs_sync_errors_total counter\n")
+	b.WriteString("# HELP ffs_sync_errors_total Errors of the Sync server by kind since the admin UI started (the tokens refused: ffs_sync_tokens_refused_total)\n# TYPE ffs_sync_errors_total counter\n")
 	for _, r := range errorTotals(cumulative) {
 		fmt.Fprintf(&b, "ffs_sync_errors_total{service=\"%s\",status=\"%s\",kind=\"%s\"} %d\n", promLabel(r.Service), promLabel(r.Status), promLabel(errorLabel(r)), r.Count)
 	}
+	b.WriteString("# HELP ffs_sync_tokens_refused_total Token requests the Sync server refused since the admin UI started (the tokens refused of the Activity page)\n# TYPE ffs_sync_tokens_refused_total counter\n")
+	fmt.Fprintf(&b, "ffs_sync_tokens_refused_total %d\n", a.rec.TokensRefused())
 	names := make([]string, 0, len(cumulative))
 	for n := range cumulative {
 		names = append(names, n)
