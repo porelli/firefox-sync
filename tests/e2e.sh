@@ -1422,12 +1422,23 @@ LISTED_UID=$(printf 'a1%.0s' $(seq 16))
 allowed_on() { sql "SELECT config_value FROM config WHERE config_key = 'allowed_accounts';"; }
 allowed_list() { sql "SELECT uid FROM sync_allowed_accounts ORDER BY uid;" | paste -sd' '; }
 redeploy_allowed() { set_env SYNC_ALLOWED_ACCOUNTS "$1"; dc up -d > /dev/null 2>&1; INIT_CODE=$(wait_init); }
+# allowlist_pytest <test>: admin_pytest, its time (UTC, start/end) added to ALLOWLIST_WINDOWS:
+# the log check leaves PostgreSQL's refusals by the allowlist out in those only
+ALLOWLIST_WINDOWS=""
+allowlist_pytest() {
+  local start rc
+  start=$(date -u +%Y-%m-%dT%H:%M:%S)
+  admin_pytest "$1"
+  rc=$?
+  ALLOWLIST_WINDOWS="${ALLOWLIST_WINDOWS:+${ALLOWLIST_WINDOWS} }${start}/$(date -u +%Y-%m-%dT%H:%M:%S)"
+  return "${rc}"
+}
 users_triggers() { sql "SELECT COUNT(*) FROM information_schema.triggers WHERE event_object_table = 'users';"; }
 check "$(allowed_on) $(users_triggers)" "off 1" \
   "off by default (SYNC_ALLOWED_ACCOUNTS empty): no trigger of it, max users' alone (no table it could write that is not transactional)"
 MAX_BEFORE=$(max_users)
 sql "UPDATE config SET config_value = 'unlimited' WHERE config_key = 'max_users';" > /dev/null
-admin_pytest "/tests/test_sync_allowlist.py -k sync_while_off"
+allowlist_pytest "/tests/test_sync_allowlist.py -k sync_while_off"
 check "$?" 0 "an account syncs before the allowlist"
 redeploy_allowed "initial:${LISTED_UID}"
 check "${INIT_CODE} $(allowed_on) $(allowed_list) $(users_triggers)" "0 on ${LISTED_UID} 2" "SYNC_ALLOWED_ACCOUNTS=initial:<uid>: on, the uid on the list, its trigger next to that of max users"
@@ -1448,7 +1459,7 @@ no_pending=0
 [ "${refused_engine:-}" = InnoDB ] && no_pending=1
 check "$(dc logs tokenserver_db_init 2>&1 | grep -c 'accounts refused by SYNC_ALLOWED_ACCOUNTS are refused but not listed')" "${no_pending}" \
   "the init container warns when the refusals cannot be recorded (here: ${no_pending})"
-admin_pytest "/tests/test_sync_allowlist.py -k 'not read_only and not sync_while_off and not external'"
+allowlist_pytest "/tests/test_sync_allowlist.py -k 'not read_only and not sync_while_off and not external'"
 check "$?" 0 "invite-only Sync tests (listed, refused and pending, approved, keys change, from before, reject, allow and remove, max users, the node's load)"
 # initial: kept what the page changed
 rerun_init > /dev/null
@@ -1465,7 +1476,7 @@ check "$(node_load) $(rerun_init) $(node_load)" "3 0 0" "the init container coun
 # a plain list: set on every start, the others go; read-only in the admin UI
 redeploy_allowed "${LISTED_UID}"
 check "${INIT_CODE} $(allowed_on) $(allowed_list)" "0 on ${LISTED_UID}" "SYNC_ALLOWED_ACCOUNTS=<uid>: exactly that list, set on every start"
-admin_pytest "/tests/test_sync_allowlist.py -k 'read_only and not external'"
+allowlist_pytest "/tests/test_sync_allowlist.py -k 'read_only and not external'"
 check "$?" 0 "admin UI: the allowlist read-only with a plain list, Reject works"
 echo "== SYNC_ALLOWED_ACCOUNTS not valid: the init container fails, nothing changes"
 for bad in "fixed:" "xyz" "${LISTED_UID},12345" "initial:${LISTED_UID}0" "admin,${LISTED_UID}"; do
@@ -1544,7 +1555,7 @@ else
   check "$(verdict admin_sync_sql "DELETE FROM users WHERE uid = 0;") $(verdict admin_sync_sql "SELECT ffs_resync_node_load(NULL);")" "allowed allowed" \
     "and still does what the Sync data needs (a row of users deleted, the recount of the load)"
 fi
-admin_pytest "/tests/test_sync_allowlist.py -k external_setup"
+allowlist_pytest "/tests/test_sync_allowlist.py -k external_setup"
 check "$?" 0 "the other system's rows in sync_allowed_accounts and its stricter trigger"
 check "$(rerun_init) $(allowed_on) $(users_triggers) $(allowed_list | grep -oE "(1a){16}|(3c){16}" | wc -l)" "0 external 2 2" "a restart of the init container keeps the other system's rows and trigger"
 set_env SYNC_ALLOWED_ACCOUNTS admin
@@ -1552,9 +1563,9 @@ check "$(rerun_init)" 1 "the init container refuses a SYNC_ALLOWED_ACCOUNTS with
 check "$(dc logs tokenserver_db_init 2>&1 | grep -c 'ADMIN_ACCESS_EXTERNAL is on, so who may sync is decided outside firefox-sync: leave SYNC_ALLOWED_ACCOUNTS empty')" 1 "the init container says why"
 set_env SYNC_ALLOWED_ACCOUNTS ""
 check "$(rerun_init) $(allowed_list | grep -oE "(1a){16}|(3c){16}" | wc -l)" "0 2" "and with it empty again, the rows as they were"
-admin_pytest "/tests/test_sync_allowlist.py -k 'external and not setup and not cleanup'"
+allowlist_pytest "/tests/test_sync_allowlist.py -k 'external and not setup and not cleanup'"
 check "$?" 0 "the listed account syncs, the other refused by the other system's trigger; the admin UI read-only; reset and delete of Sync data work and leave the list alone"
-admin_pytest "/tests/test_sync_allowlist.py -k external_cleanup"
+allowlist_pytest "/tests/test_sync_allowlist.py -k external_cleanup"
 check "$?" 0 "the other system's trigger and rows removed"
 set_env ADMIN_ACCESS_EXTERNAL ""
 redeploy_allowed ""
@@ -1647,32 +1658,34 @@ racy_run test_storage.py
 
 echo "== errors in syncstorage logs"
 # the pattern still finds each format (tests/sync_logs.sh), else the next check passes for good
-check "$(sync_logs_selftest)" ok "the log check finds a panic and a 5xx in each log format"
+check "$(sync_logs_selftest)" ok "the log check finds a panic and a 5xx in each log format, and leaves out a pattern only in its windows"
 # On PostgreSQL the trigger of SYNC_ALLOWED_ACCOUNTS refuses an account by skipping its row (an
 # exception would undo the record of the refusal, db/postgres/init/allowlist.sql): the
-# tokenserver then finds no user, a 500 "Record not found" (the allowlist's tests make them)
+# tokenserver then finds no user, a 500 "Record not found". Left out only while the allowlist's
+# tests ran (ALLOWLIST_WINDOWS): anywhere else it counts
 expected=""
 [ "${BACKEND}" = postgres ] && expected="A database error occurred: Record not found"
-errors=$(dc logs syncstorage 2>&1 | sync_log_errors "${expected}")
+log_errors() { dc logs syncstorage 2>&1 | sync_log_errors "${expected}" "${ALLOWLIST_WINDOWS}"; }
+errors=$(log_errors)
 check "$(grep -c . <<< "${errors}")" 0 "no panics or 5xx in syncstorage logs" || head -5 <<< "${errors}"
 # and in the log of this version: upstream's /__error__ answers 500, reports its error ("Oh
 # Noes!") and starts a throwaway thread that panics (the server keeps serving). After the check
-# above, which it would fail. On the server's own port, not through a proxy (which answers 404:
-# docs/reverse-proxy.md#the-error-test-route)
-reported() { dc logs syncstorage 2>&1 | sync_log_reported | grep -c 'Oh Noes!'; }
+# above, which it would fail: this one is the same check, finding both. On the server's own
+# port, not through a proxy (which answers 404: docs/reverse-proxy.md#the-error-test-route)
+found() { log_errors | grep -c "$1"; }
 code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/__error__")
-for _ in $(seq 1 10); do [ "$(reported)" -gt 0 ] && break; sleep 1; done
-check "${code} $(reported)" "500 1" "GET /__error__: a 500, which the log check finds (SYNC_HUMAN_LOGS=1)"
-dc logs syncstorage 2>&1 | sync_log_reported | grep -m1 'Oh Noes!'
+for _ in $(seq 1 10); do [ "$(found 'Oh Noes!')" -gt 0 ] && [ "$(found panicked)" -gt 0 ] && break; sleep 1; done
+check "${code} $(found 'Oh Noes!') $(found panicked)" "500 1 1" "GET /__error__: a 500 and a panic, which the log check finds (SYNC_HUMAN_LOGS=1)"
+log_errors | head -3
 # the MozLog JSON of SYNC_HUMAN_LOGS=false: a second server of the same image, on its own
 json_log=${PROJECT}-json-log
 dc run -d --rm --no-deps --name "${json_log}" -e SYNC_HUMAN_LOGS=false --entrypoint /bin/sh syncstorage -c 'exec /app/bin/syncserver' > /dev/null
 for _ in $(seq 1 60); do docker exec "${json_log}" curl -sf -o /dev/null http://localhost:8000/__heartbeat__ 2> /dev/null && break; sleep 1; done
 code=$(docker exec "${json_log}" curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/__error__)
-for _ in $(seq 1 10); do docker logs "${json_log}" 2>&1 | grep -q '"error_type"' && break; sleep 1; done
-check "${code} $(docker logs "${json_log}" 2>&1 | sync_log_reported | grep -c '^{.*"Severity":3,.*Oh Noes!')" "500 1" \
-  "GET /__error__ with SYNC_HUMAN_LOGS=false: a 500, which the log check finds in the JSON"
-docker logs "${json_log}" 2>&1 | sync_log_reported | grep -m1 'Oh Noes!'
+json_found() { docker logs "${json_log}" 2>&1 | sync_log_errors "" | grep -c '^{.*"Severity":3,.*Oh Noes!'; }
+for _ in $(seq 1 10); do [ "$(json_found)" -gt 0 ] && break; sleep 1; done
+check "${code} $(json_found)" "500 1" "GET /__error__ with SYNC_HUMAN_LOGS=false: a 500, which the log check finds in the JSON"
+docker logs "${json_log}" 2>&1 | sync_log_errors "" | head -3
 docker rm -f "${json_log}" > /dev/null 2>&1
 
 echo "== upstream tokenserver integration tests (SYNC_MAX_USERS raised, they create many users)"

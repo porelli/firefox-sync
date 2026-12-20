@@ -25,12 +25,24 @@ SYNC_LOG_ERRORS='panicked|error_type(=|: |":)'
 # tests/test_sync_allowlist.py (access managed elsewhere)
 SYNC_LOG_EXPECTED='User limit exceeded|not on the allowlist'
 
-# sync_log_errors [pattern]: the lines of a log of the Sync server (stdin) that are a panic or an
-# error reported, without those the stack makes on purpose, nor those of the pattern (ERE)
-sync_log_errors() { grep -iE "${SYNC_LOG_ERRORS}" | grep -vE "${SYNC_LOG_EXPECTED}${1:+|$1}"; }
-
-# sync_log_reported: the errors reported, not the panics: GET /__error__ makes both
-sync_log_reported() { grep -E 'error_type(=|: |":)' | grep -vE "${SYNC_LOG_EXPECTED}"; }
+# sync_log_errors [pattern windows]: the lines of a log of the Sync server (stdin) that are a
+# panic or an error reported, without those the stack makes on purpose. Nor those of the pattern
+# (ERE) logged in one of the windows: "start/end ..." in UTC, 2026-12-20T05:29:00/2026-12-20T05:31:10
+# (date -u +%Y-%m-%dT%H:%M:%S, both included), by the line's first RFC 3339 time. A line of the
+# pattern outside them, or without a time (0.25's human log, the JSON's nanoseconds), counts.
+# No windows: the pattern leaves nothing out
+sync_log_errors() {
+  grep -iE "${SYNC_LOG_ERRORS}" | grep -vE "${SYNC_LOG_EXPECTED}" |
+    awk -v pat="${1:-}" -v windows="${2:-}" '
+      BEGIN { n = split(windows, w, " ") }
+      pat == "" || n == 0 || $0 !~ pat { print; next }
+      # no regex intervals: mawk (the runners'"'"' awk) has none
+      match($0, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) {
+        t = substr($0, RSTART, 19)
+        for (i = 1; i <= n; i++) { split(w[i], se, "/"); if (t >= se[1] && t <= se[2]) next }
+      }
+      { print }'
+}
 
 # sync_logs_selftest: "ok" when sync_log_errors finds the lines of each format and leaves the
 # others, else each line it got wrong. Run before the checks, so that a pattern no longer
@@ -53,6 +65,19 @@ sync_logs_selftest() {
 0|2026-12-20T05:28:17.769876Z ERROR A database error occurred: User limit exceeded error_type=TokenserverError tags={} extra={} url= method=
 0|{"Logger":"syncserver-0.26.0","Type":"syncserver:log","Hostname":"h","Pid":1,"Severity":3,"Timestamp":1,"Fields":{"msg":"A database error occurred: Account not on the allowlist (SYNC_ALLOWED_ACCOUNTS)","error_type":"TokenserverError","tags":"{}","extra":"{}","url":"","method":""}}
 1|2026-12-20T05:29:25.535343Z ERROR A database error occurred: Record not found error_type=TokenserverError tags={} extra={} url= method=
+EOF
+  # a pattern left out in its windows only (tests/e2e.sh: PostgreSQL's "Record not found" while
+  # the allowlist's tests run), the time after docker compose's prefix
+  line='syncstorage-1  | 2026-12-20T05:29:25.535343Z ERROR A database error occurred: Record not found error_type=TokenserverError tags={} extra={} url= method='
+  while IFS='|' read -r want windows; do
+    got=$(printf '%s\n' "${line}" | sync_log_errors 'Record not found' "${windows}" | wc -l | tr -d ' ')
+    [ "${got}" = "${want}" ] || { echo "expected ${want}, got ${got} in the windows ${windows:-(none)}: ${line}"; bad=1; }
+  done << 'EOF'
+0|2026-12-20T05:29:00/2026-12-20T05:30:00
+0|2026-12-20T05:00:00/2026-12-20T05:01:00 2026-12-20T05:29:25/2026-12-20T05:29:25
+1|2026-12-20T05:30:00/2026-12-20T05:31:00
+1|2026-12-20T05:28:00/2026-12-20T05:29:24
+1|
 EOF
   [ "${bad}" = 0 ] && echo ok
 }
