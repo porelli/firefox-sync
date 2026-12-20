@@ -1252,6 +1252,15 @@ link_guard() { fxa_sql "SELECT COUNT(*) FROM information_schema.triggers WHERE t
   AND ((trigger_name = 'ffs_link_guard' AND event_manipulation = 'INSERT') OR (trigger_name = 'ffs_link_guard_update' AND event_manipulation = 'UPDATE'))"; }
 check "$([ -n "${link_uid}" ] && echo 1) $(link_guard) $(as_ffs_admin 'SELECT ffs.link_guard_triggers()')" "1 2 2" \
   "fxa-policy installed the link guard (FXA_SSO_LINK_EXISTING=refuse in .env), its two triggers, as ffs_admin sees them (ffs.link_guard_triggers())"
+# fxa-policy only warns when its function doesn't count both (the accounts start anyway): the
+# hard check is here, on MySQL, MariaDB and your own server
+policy_log=$(dc logs --no-log-prefix fxa-policy 2>&1)
+check "$(grep -q 'a login is never linked to an account that has a password' <<< "${policy_log}" && echo ran) $(grep -c 'WARNING: the link guard' <<< "${policy_log}")" "ran 0" \
+  "fxa-policy's own check of the link guard: no warning (ffs.link_guard_triggers() counted both)"
+# the bodies compared byte for byte, case included: MariaDB's information_schema compares text
+# without case, the same body in capitals must not count as the trigger
+check "$(fxa_sql "SELECT COUNT(*), SUM(CAST(TRIM(ACTION_STATEMENT) AS BINARY) = CAST(UPPER(TRIM(ACTION_STATEMENT)) AS BINARY)) FROM information_schema.triggers WHERE trigger_name IN ('ffs_link_guard', 'ffs_link_guard_update')" | tr '\t' ' ')" "2 0" \
+  "the comparison of the triggers' bodies is case-sensitive on this server (CAST ... AS BINARY)"
 check "$(fxa_sql "SELECT COUNT(DISTINCT DEFINER), MAX(DEFINER) = (SELECT DEFINER FROM information_schema.triggers WHERE trigger_name = 'ffs_signup_policy') FROM information_schema.triggers WHERE trigger_name IN ('ffs_link_guard', 'ffs_link_guard_update')" | tr '\t' ' ')" "1 1" \
   "the link guard installed by the sign-up policy's user (the DEFINER of ffs_signup_policy)"
 for provider in 1 2 3; do
@@ -1367,7 +1376,7 @@ fxa_triggers() { fxa_sql "SELECT GROUP_CONCAT(CONCAT(TRIGGER_NAME, '@', CREATED)
 triggers_before=$(fxa_triggers)
 sleep 1
 dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
-check "$? $(fxa_triggers)" "0 ${triggers_before}" "fxa-policy again: the sign-up policy's and the link guard's triggers left as they were, not dropped and made again"
+check "$? $(fxa_triggers) $(grep -c 'WARNING: the link guard' "${WORK}/fxa-policy-link.log")" "0 ${triggers_before} 0" "fxa-policy again: the sign-up policy's and the link guard's triggers left as they were, not dropped and made again (and no warning)"
 # what the admin UI reads counts a trigger as fxa-policy makes it: one with that name but another
 # body (made here by the database's root, another DEFINER too) is not the link guard, and
 # fxa-policy replaces it
@@ -1377,6 +1386,7 @@ check "$(link_guard) $(as_ffs_admin 'SELECT ffs.link_guard_triggers()')" "2 1" "
 dc run --rm --no-deps fxa-policy > "${WORK}/fxa-policy-link.log" 2>&1
 check "$? $(as_ffs_admin 'SELECT ffs.link_guard_triggers()') $(fxa_sql "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_name = 'ffs_link_guard_update' AND action_statement LIKE '%NEW.uid <> OLD.uid%'")" "0 2 1" \
   "fxa-policy again: the changed trigger replaced"
+check "$(grep -c 'WARNING: the link guard' "${WORK}/fxa-policy-link.log")" 0 "and its function counts both again (no warning)"
 if runs admin; then
   check "$(dc config 2> /dev/null | sed -n '/^  ffs-admin:/,/^  [a-z]/p' | grep -cE '^ +FXA_SSO_LINK_EXISTING: "?refuse"?$')" 1 \
     "the admin UI gets FXA_SSO_LINK_EXISTING, to check the link guard against it"

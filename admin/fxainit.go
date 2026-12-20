@@ -700,8 +700,8 @@ var linkGuardUpdate = `CREATE TRIGGER ` + linkGuardUpdateTrigger + ` BEFORE UPDA
 // filters information_schema in a DEFINER view by the invoker's privileges (none for ffs_admin).
 // It counts each trigger with the condition of unchangedTrigger (triggerMatch): the DEFINER is
 // the user that made the function (fxa-policy's, CURRENT_USER() in a DEFINER function). A trigger
-// of that name with another body is not counted. fxa-policy checks it says 2 with refuse
-// (checkLinkGuard)
+// of that name with another body is not counted. fxa-policy warns when it does not say 2 with
+// refuse (checkLinkGuard)
 var linkGuardFunctionCreate = `CREATE FUNCTION ` + linkGuardFunction + `() RETURNS INT
 	READS SQL DATA
 	SQL SECURITY DEFINER
@@ -721,13 +721,16 @@ func linkGuardMatch(create string) string {
 // triggerMatch: the condition on information_schema.TRIGGERS of a trigger as t makes it, by the
 // current user, the one comparison of fxa-policy (unchangedTrigger) and the admin UI's function.
 // value gives each value as SQL: a literal, or a placeholder. The body compared without the
-// spaces around it on both sides (t.body has none). The table without case: with
-// lower_case_table_names=1 information_schema has linkedaccounts
+// spaces around it on both sides (t.body has none), byte for byte: MariaDB's information_schema
+// compares text without case (utf8mb3_general_ci), and a body changed in case only must be made
+// again. Not COLLATE utf8mb4_bin: the function fails with it when made from a connection that is
+// not utf8. The table without case: with lower_case_table_names=1 information_schema has
+// linkedaccounts
 func triggerMatch(t triggerDef, value func(string) string) string {
 	return "TRIGGER_SCHEMA = " + value(t.schema) + " AND TRIGGER_NAME = " + value(t.name) +
 		" AND EVENT_OBJECT_SCHEMA = " + value(t.schema) + " AND LOWER(EVENT_OBJECT_TABLE) = " + value(strings.ToLower(t.table)) +
 		" AND ACTION_TIMING = " + value(t.timing) + " AND EVENT_MANIPULATION = " + value(t.event) +
-		" AND TRIM(ACTION_STATEMENT) = " + value(t.body) + " AND DEFINER = CURRENT_USER()"
+		" AND CAST(TRIM(ACTION_STATEMENT) AS BINARY) = CAST(" + value(t.body) + " AS BINARY) AND DEFINER = CURRENT_USER()"
 }
 
 // sqlText: s as a string literal of MySQL and MariaDB, with or without NO_BACKSLASH_ESCAPES (s has
@@ -803,20 +806,26 @@ func unchangedTrigger(ctx context.Context, db *sql.DB, t triggerDef) (bool, erro
 }
 
 // checkLinkGuard: with refuse, the admin UI's function counts both triggers, as fxa-policy just
-// made or kept them. Otherwise its comparison and the server's stored triggers differ (a server
-// that keeps the body otherwise): fxa-policy stops, the accounts do not start
-func checkLinkGuard(ctx context.Context, db *sql.DB, mode string) error {
+// made or kept them. A warning otherwise, never an error: the CREATEs passed, so the guard is
+// there and refuses; what differs is the admin UI's count of it (a server that keeps the body
+// otherwise, another fxa-policy running at the same moment, a replica behind). tests/e2e-fxa.sh
+// asserts the 2 on MySQL, MariaDB and your own server
+func checkLinkGuard(ctx context.Context, db *sql.DB, mode string) string {
 	if mode != linkExistingRefuse {
-		return nil
+		return ""
 	}
 	var n int
-	if err := db.QueryRowContext(ctx, "SELECT "+linkGuardFunction+"()").Scan(&n); err != nil {
-		return fmt.Errorf("the link guard: %w", err)
+	err := db.QueryRowContext(ctx, "SELECT "+linkGuardFunction+"()").Scan(&n)
+	count := fmt.Sprintf("%s() counts %d of 2", linkGuardFunction, n)
+	switch {
+	case err != nil && linkGuardFunctionMissing(err):
+		count = linkGuardFunction + "() cannot be run (" + err.Error() + ")"
+	case err != nil:
+		count = linkGuardFunction + "(): " + err.Error()
+	case n == 2:
+		return ""
 	}
-	if n != 2 {
-		return fmt.Errorf("the link guard: %s() counts %d of its 2 triggers right after they were installed (FXA_SSO_LINK_EXISTING=refuse): the server keeps them otherwise than fxa-policy compares them, report it (docs/accounts.md#linking-a-login-to-an-existing-account)", linkGuardFunction, n)
-	}
-	return nil
+	return "WARNING: the link guard: its triggers are installed, but " + count + `, so the admin UI will show "link guard missing" for it; run fxa-policy again, and if it stays, report it (docs/accounts.md#linking-a-login-to-an-existing-account)`
 }
 
 // fxaStartSQL: what fxa-policy installs, as ADMIN_ACCESS_EXTERNAL and FXA_SSO_LINK_EXISTING say
@@ -1107,8 +1116,8 @@ func fxaInit(ctx context.Context) error {
 			return fmt.Errorf("%s: %w", strings.SplitN(stmt, "\n", 2)[0], err)
 		}
 	}
-	if err := checkLinkGuard(ctx, db, linkExisting); err != nil {
-		return err
+	if warning := checkLinkGuard(ctx, db, linkExisting); warning != "" {
+		log.Print(warning)
 	}
 	if err := allowlistBinary(ctx, db); err != nil {
 		return fmt.Errorf("ffs.signup_allowlist: %w", err)

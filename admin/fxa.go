@@ -145,18 +145,18 @@ const (
 	linkGuardPending = "pending" // allow, but fxa-policy did not run since: the triggers still refuse
 )
 
-// linkGuardUnknown: LinkGuardTriggers without fxa-policy's function: an fxa-policy of before
-// this release ran last (the admin UI up first in a rollout, an older ffs restored)
+// linkGuardUnknown: LinkGuardTriggers without fxa-policy's function, or without its grant: an
+// fxa-policy of before this release ran last (the admin UI up first in a rollout, an older ffs
+// restored), or one is running (it drops the function, and its grant with it, and makes both again)
 const linkGuardUnknown = -1
 
 // LinkGuardTriggers: how many of the two triggers are there as fxa-policy makes them (fxa-policy's
 // function ffs.link_guard_triggers: their timing, event, body and DEFINER), linkGuardUnknown
-// when the function is not there (error 1305)
+// when the function cannot be run (linkGuardFunctionMissing)
 func (f *FxaDB) LinkGuardTriggers(ctx context.Context) (int, error) {
 	var n int
 	if err := f.db.QueryRowContext(ctx, "SELECT ffs.link_guard_triggers()").Scan(&n); err != nil {
-		var e *mysql.MySQLError
-		if errors.As(err, &e) && e.Number == 1305 {
+		if linkGuardFunctionMissing(err) {
 			return linkGuardUnknown, nil
 		}
 		return 0, err
@@ -164,10 +164,18 @@ func (f *FxaDB) LinkGuardTriggers(ctx context.Context) (int, error) {
 	return n, nil
 }
 
+// linkGuardFunctionMissing: the function is not there or may not be run: 1305 (does not exist), or
+// 1370 (execute denied), what a user without a privilege on ffs.* gets for both, as ffs_admin.
+// Either way fxa-policy of this release makes it again and grants it
+func linkGuardFunctionMissing(err error) bool {
+	var e *mysql.MySQLError
+	return errors.As(err, &e) && (e.Number == 1305 || e.Number == 1370)
+}
+
 // linkGuardCount: what n says of the triggers, for the admin UI's lines
 func linkGuardCount(n int) string {
 	if n == linkGuardUnknown {
-		return "its check (the function ffs.link_guard_triggers) is not in the accounts database yet"
+		return "its check (the function ffs.link_guard_triggers) is not in the accounts database yet, or the admin UI may not run it yet"
 	}
 	return fmt.Sprintf("%d of its 2 triggers on fxa.linkedAccounts are there as they should be", n)
 }
