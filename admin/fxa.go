@@ -145,14 +145,31 @@ const (
 	linkGuardPending = "pending" // allow, but fxa-policy did not run since: the triggers still refuse
 )
 
+// linkGuardUnknown: LinkGuardTriggers without fxa-policy's function: an fxa-policy of before
+// this release ran last (the admin UI up first in a rollout, an older ffs restored)
+const linkGuardUnknown = -1
+
 // LinkGuardTriggers: how many of the two triggers are there as fxa-policy makes them (fxa-policy's
-// function ffs.link_guard_triggers: their timing, event, body and DEFINER)
+// function ffs.link_guard_triggers: their timing, event, body and DEFINER), linkGuardUnknown
+// when the function is not there (error 1305)
 func (f *FxaDB) LinkGuardTriggers(ctx context.Context) (int, error) {
 	var n int
 	if err := f.db.QueryRowContext(ctx, "SELECT ffs.link_guard_triggers()").Scan(&n); err != nil {
+		var e *mysql.MySQLError
+		if errors.As(err, &e) && e.Number == 1305 {
+			return linkGuardUnknown, nil
+		}
 		return 0, err
 	}
 	return n, nil
+}
+
+// linkGuardCount: what n says of the triggers, for the admin UI's lines
+func linkGuardCount(n int) string {
+	if n == linkGuardUnknown {
+		return "its check (the function ffs.link_guard_triggers) is not in the accounts database yet"
+	}
+	return fmt.Sprintf("%d of its 2 triggers on fxa.linkedAccounts are there as they should be", n)
 }
 
 // linkGuardState: the link guard as setting (linkExistingRefuse or linkExistingAllow) and the

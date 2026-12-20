@@ -62,16 +62,16 @@ func TestLinkGuardSQL(t *testing.T) {
 	}
 	// the function counts the triggers as fxa-policy makes them: name, timing, event, body (its
 	// quotes doubled), and the definer that made the function
-	for _, want := range []string{"CREATE FUNCTION ffs.link_guard_triggers() RETURNS INT", "SQL SECURITY DEFINER", "DEFINER = CURRENT_USER()",
-		"EVENT_OBJECT_TABLE = 'linkedAccounts'",
-		"(TRIGGER_NAME = 'ffs_link_guard' AND ACTION_TIMING = 'BEFORE' AND EVENT_MANIPULATION = 'INSERT' AND TRIM(ACTION_STATEMENT) = 'BEGIN\n",
-		"(TRIGGER_NAME = 'ffs_link_guard_update' AND ACTION_TIMING = 'BEFORE' AND EVENT_MANIPULATION = 'UPDATE' AND TRIM(ACTION_STATEMENT) = 'BEGIN\n",
-		"SIGNAL SQLSTATE ''45000'' SET MESSAGE_TEXT = ''" + errLinkRefused + "'';", "END IF;\n\tEND')"} {
+	for _, want := range []string{"CREATE FUNCTION ffs.link_guard_triggers() RETURNS INT", "SQL SECURITY DEFINER", "AND DEFINER = CURRENT_USER())\n\t\t\tOR (",
+		"(TRIGGER_SCHEMA = 'fxa' AND TRIGGER_NAME = 'ffs_link_guard' AND EVENT_OBJECT_SCHEMA = 'fxa' AND LOWER(EVENT_OBJECT_TABLE) = 'linkedaccounts' AND ACTION_TIMING = 'BEFORE' AND EVENT_MANIPULATION = 'INSERT' AND TRIM(ACTION_STATEMENT) = 'BEGIN\n",
+		"(TRIGGER_SCHEMA = 'fxa' AND TRIGGER_NAME = 'ffs_link_guard_update' AND EVENT_OBJECT_SCHEMA = 'fxa' AND LOWER(EVENT_OBJECT_TABLE) = 'linkedaccounts' AND ACTION_TIMING = 'BEFORE' AND EVENT_MANIPULATION = 'UPDATE' AND TRIM(ACTION_STATEMENT) = 'BEGIN\n",
+		"SIGNAL SQLSTATE ''45000'' SET MESSAGE_TEXT = ''" + errLinkRefused + "'';", "END IF;\n\tEND' AND DEFINER = CURRENT_USER()"} {
 		if !strings.Contains(linkGuardFunctionCreate, want) {
 			t.Errorf("no %q in %s", want, linkGuardFunctionCreate)
 		}
 	}
-	if strings.Count(linkGuardFunctionCreate, "IF NEW.uid <> OLD.uid") != 1 || strings.Count(linkGuardFunctionCreate, "TRIGGER_NAME = ") != 2 {
+	if strings.Count(linkGuardFunctionCreate, "IF NEW.uid <> OLD.uid") != 1 || strings.Count(linkGuardFunctionCreate, "TRIGGER_NAME = ") != 2 ||
+		strings.Count(linkGuardFunctionCreate, "DEFINER = CURRENT_USER()") != 2 {
 		t.Errorf("not both bodies: %s", linkGuardFunctionCreate)
 	}
 	if sqlText("it's") != "'it''s'" {
@@ -185,16 +185,18 @@ func TestLinkGuardShown(t *testing.T) {
 		page := configPage(t, true, func(a *App, f *fakeFxa) { a.linkExisting, f.linkTriggers = c.setting, &n })
 		value := map[string]string{linkGuardOn: "refuse: never linked to an account that has a password",
 			linkGuardOff: "allow: linked to the account of the email", linkGuardPending: "allow, not applied yet",
-			linkGuardMissing: fmt.Sprintf("link guard missing (refuse, %d of its 2 triggers there): run fxa-policy again", n)}[c.want]
+			linkGuardMissing: fmt.Sprintf("link guard missing (refuse, but %d of its 2 triggers on fxa.linkedAccounts are there as they should be): run fxa-policy again", n)}[c.want]
 		if !strings.Contains(page, "Third-party sign-in") || !strings.Contains(page, value) {
 			t.Errorf("%s with %d triggers: no %q on the configuration page", c.setting, n, value)
 		}
 	}
 	// Kubernetes: the chart's value, the pod restarted (no fxa-policy, its init container)
 	k := deployment{kind: "kubernetes", prefix: "ffs", release: "ffs"}
-	if v := linkGuardValue(linkGuardMissing, 0, k); !strings.Contains(v, "restart the auth pod, its init container installs it again (") ||
-		!strings.Contains(v, "rollout restart deployment/ffs-fxa-auth") || strings.Contains(v, "fxa-policy") {
-		t.Errorf("kubernetes: %q", v)
+	for _, state := range []string{linkGuardMissing, linkGuardPending} {
+		if v := linkGuardValue(state, 0, k); !strings.Contains(v, "restart the auth pod, its init container applies the setting again (") ||
+			!strings.Contains(v, "rollout restart deployment/ffs-fxa-auth") || strings.Contains(v, "fxa-policy") || strings.Contains(v, "installs") {
+			t.Errorf("kubernetes %s: %q", state, v)
+		}
 	}
 	for state, want := range map[string]string{linkGuardOff: "(fxa.sso.linkExisting=allow)", linkGuardMissing: "fxa.sso.linkExisting=refuse, but 0 of"} {
 		list := needsAttention(attentionInput{fxa: true, linkGuard: state, deployment: k, pruneLastRan: time.Now()})
@@ -207,5 +209,69 @@ func TestLinkGuardShown(t *testing.T) {
 		if got := linkExistingSetting(value); got != want {
 			t.Errorf("FXA_SSO_LINK_EXISTING=%q: %q", value, got)
 		}
+	}
+}
+
+// the admin UI before fxa-policy made its function (a rollout, an older ffs restored): not an
+// error, the link guard missing with refuse, allow not applied yet with allow
+func TestLinkGuardFunctionMissing(t *testing.T) {
+	f := &fakeFxa{linkFunctionMissing: true}
+	n, err := f.db("").LinkGuardTriggers(t.Context())
+	if err != nil || n != linkGuardUnknown {
+		t.Fatalf("%d, %v", n, err)
+	}
+	if linkGuardState(linkExistingRefuse, n) != linkGuardMissing || linkGuardState(linkExistingAllow, n) != linkGuardPending {
+		t.Errorf("refuse: %s, allow: %s", linkGuardState(linkExistingRefuse, n), linkGuardState(linkExistingAllow, n))
+	}
+	list := needsAttention(attentionInput{fxa: true, linkGuard: linkGuardMissing, linkGuardTriggers: n, pruneLastRan: time.Now()})
+	if len(list) == 0 || !strings.Contains(list[0].Text, "Link guard missing: FXA_SSO_LINK_EXISTING=refuse, but its check (the function ffs.link_guard_triggers) is not in the accounts database yet") ||
+		!strings.Contains(list[0].Text, "run fxa-policy again") {
+		t.Errorf("%v", list)
+	}
+	page := configPage(t, true, func(_ *App, f *fakeFxa) { f.linkFunctionMissing = true })
+	if !strings.Contains(page, "link guard missing (refuse, but its check (the function ffs.link_guard_triggers) is not in the accounts database yet): run fxa-policy again") ||
+		strings.Contains(page, "1305") || strings.Contains(page, "does not exist") {
+		t.Error("the configuration page without the function")
+	}
+}
+
+// fxa-policy and the admin UI's function compare a trigger the same way: the condition of
+// unchangedTrigger, its placeholders filled, is the function's
+func TestTriggerMatchShared(t *testing.T) {
+	for _, create := range []string{linkGuardCreate, linkGuardUpdate} {
+		tr, ok := replacedTrigger([]string{"DROP TRIGGER IF EXISTS " + strings.Fields(create)[2], create}, 0)
+		if !ok {
+			t.Fatal(create)
+		}
+		var args []string
+		where := triggerMatch(tr, func(v string) string { args = append(args, v); return "?" })
+		for _, a := range args {
+			where = strings.Replace(where, "?", sqlText(a), 1)
+		}
+		if where != linkGuardMatch(create) || !strings.Contains(linkGuardFunctionCreate, "("+where+")") {
+			t.Errorf("%s: %s", tr.name, where)
+		}
+		if !strings.Contains(where, "LOWER(EVENT_OBJECT_TABLE) = 'linkedaccounts'") || strings.HasPrefix(tr.body, "\n") || strings.HasSuffix(tr.body, "\n") {
+			t.Errorf("%s: the table without case, the body trimmed: %s", tr.name, where)
+		}
+	}
+}
+
+// fxa-policy's last check: with refuse, the function counts both triggers, otherwise it stops
+func TestCheckLinkGuard(t *testing.T) {
+	for _, c := range []struct {
+		mode string
+		n    int64
+		ok   bool
+	}{{linkExistingRefuse, 2, true}, {linkExistingRefuse, 1, false}, {linkExistingRefuse, 0, false}, {linkExistingAllow, 0, true}, {linkExistingAllow, 2, true}} {
+		n := c.n
+		f := &fakeFxa{linkTriggers: &n}
+		err := checkLinkGuard(t.Context(), f.db("").db, c.mode)
+		if (err == nil) != c.ok || (err != nil && !strings.Contains(err.Error(), fmt.Sprintf("counts %d of its 2 triggers right after", n))) {
+			t.Errorf("%s with %d: %v", c.mode, n, err)
+		}
+	}
+	if err := checkLinkGuard(t.Context(), (&fakeFxa{linkFunctionMissing: true}).db("").db, linkExistingRefuse); err == nil || !strings.Contains(err.Error(), "the link guard: ") {
+		t.Errorf("without the function: %v", err)
 	}
 }

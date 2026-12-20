@@ -51,6 +51,8 @@ type fakeFxa struct {
 	syncUsers int64
 	// the triggers of the link guard (ffs.link_guard_triggers()): 2 when nil
 	linkTriggers *int64
+	// the function not there (an fxa-policy of before it): MySQL's error 1305
+	linkFunctionMissing bool
 }
 
 const (
@@ -186,6 +188,8 @@ func (c *fakeConn) QueryContext(_ context.Context, query string, args []driver.N
 		c.f.mu.Lock()
 		defer c.f.mu.Unlock()
 		return &fakeRows{cols: []string{"id", "node", "capacity", "load", "available", "downed", "backoff"}, rows: append([][]driver.Value(nil), c.f.nodes...)}, nil
+	case query == "SELECT ffs.link_guard_triggers()" && c.f.linkFunctionMissing:
+		return nil, &mysql.MySQLError{Number: 1305, Message: "FUNCTION ffs.link_guard_triggers does not exist"}
 	case query == "SELECT ffs.link_guard_triggers()":
 		n := int64(2)
 		if c.f.linkTriggers != nil {

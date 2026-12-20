@@ -174,7 +174,7 @@ func linkGuardValue(guard string, n int, d deployment) string {
 	case linkGuardPending:
 		return "allow, not applied yet (the triggers still refuse): " + d.policyAgain()
 	}
-	return fmt.Sprintf("link guard missing (refuse, %d of its 2 triggers there): %s", n, d.policyAgain())
+	return fmt.Sprintf("link guard missing (refuse, but %s): %s", linkGuardCount(n), d.policyAgain())
 }
 
 // fact: a row of what the admin UI found (the databases, the other settings), from vars

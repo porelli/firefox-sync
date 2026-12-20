@@ -232,8 +232,8 @@ func needsAttention(in attentionInput) []attention {
 			add("/config#accounts", "Configuration", "Third-party logins are linked to the account of their email even when it has a password, without asking for it (%s=allow). Set refuse again once the logins you wanted are linked.",
 				in.deployment.valueName("FXA_SSO_LINK_EXISTING"))
 		case linkGuardMissing:
-			add("/config#accounts", "Configuration", "Link guard missing: %s=refuse, but %d of its 2 triggers on fxa.linkedAccounts are there as they should be, so a third-party login may be linked to an account that has a password: %s.",
-				in.deployment.valueName("FXA_SSO_LINK_EXISTING"), in.linkGuardTriggers, in.deployment.policyAgain())
+			add("/config#accounts", "Configuration", "Link guard missing: %s=refuse, but %s, so a third-party login may be linked to an account that has a password: %s.",
+				in.deployment.valueName("FXA_SSO_LINK_EXISTING"), linkGuardCount(in.linkGuardTriggers), in.deployment.policyAgain())
 		case linkGuardPending:
 			add("/config#accounts", "Configuration", "%s=allow is not applied yet (the link guard's triggers still refuse): %s.",
 				in.deployment.valueName("FXA_SSO_LINK_EXISTING"), in.deployment.policyAgain())

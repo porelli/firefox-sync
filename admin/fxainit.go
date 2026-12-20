@@ -698,25 +698,36 @@ var linkGuardUpdate = `CREATE TRIGGER ` + linkGuardUpdateTrigger + ` BEFORE UPDA
 // linkGuardFunctionCreate: the two triggers as the admin UI sees them (it has no TRIGGER grant,
 // which information_schema.TRIGGERS asks for): a function, run as its definer. Not a view: MySQL
 // filters information_schema in a DEFINER view by the invoker's privileges (none for ffs_admin).
-// It counts each trigger as unchangedTrigger compares it: timing, event, table, body, and DEFINER
+// It counts each trigger with the condition of unchangedTrigger (triggerMatch): the DEFINER is
 // the user that made the function (fxa-policy's, CURRENT_USER() in a DEFINER function). A trigger
-// of that name with another body is not counted
+// of that name with another body is not counted. fxa-policy checks it says 2 with refuse
+// (checkLinkGuard)
 var linkGuardFunctionCreate = `CREATE FUNCTION ` + linkGuardFunction + `() RETURNS INT
 	READS SQL DATA
 	SQL SECURITY DEFINER
 	RETURN (SELECT COUNT(*) FROM information_schema.TRIGGERS
-		WHERE TRIGGER_SCHEMA = 'fxa' AND EVENT_OBJECT_SCHEMA = 'fxa' AND EVENT_OBJECT_TABLE = 'linkedAccounts' AND DEFINER = CURRENT_USER()
-			AND (` + linkGuardMatch(linkGuardCreate) + `
-			OR ` + linkGuardMatch(linkGuardUpdate) + `))`
+		WHERE (` + linkGuardMatch(linkGuardCreate) + `)
+			OR (` + linkGuardMatch(linkGuardUpdate) + `))`
 
-// linkGuardMatch: the condition on information_schema.TRIGGERS of the trigger create makes
+// linkGuardMatch: triggerMatch of the trigger create makes, with its values as literals
 func linkGuardMatch(create string) string {
 	t, ok := replacedTrigger([]string{"DROP TRIGGER IF EXISTS " + strings.Fields(create)[2], create}, 0)
 	if !ok {
 		panic("not a trigger of fxa-policy: " + create)
 	}
-	return "(TRIGGER_NAME = " + sqlText(t.name) + " AND ACTION_TIMING = " + sqlText(t.timing) + " AND EVENT_MANIPULATION = " + sqlText(t.event) +
-		" AND TRIM(ACTION_STATEMENT) = " + sqlText(t.body) + ")"
+	return triggerMatch(t, sqlText)
+}
+
+// triggerMatch: the condition on information_schema.TRIGGERS of a trigger as t makes it, by the
+// current user, the one comparison of fxa-policy (unchangedTrigger) and the admin UI's function.
+// value gives each value as SQL: a literal, or a placeholder. The body compared without the
+// spaces around it on both sides (t.body has none). The table without case: with
+// lower_case_table_names=1 information_schema has linkedaccounts
+func triggerMatch(t triggerDef, value func(string) string) string {
+	return "TRIGGER_SCHEMA = " + value(t.schema) + " AND TRIGGER_NAME = " + value(t.name) +
+		" AND EVENT_OBJECT_SCHEMA = " + value(t.schema) + " AND LOWER(EVENT_OBJECT_TABLE) = " + value(strings.ToLower(t.table)) +
+		" AND ACTION_TIMING = " + value(t.timing) + " AND EVENT_MANIPULATION = " + value(t.event) +
+		" AND TRIM(ACTION_STATEMENT) = " + value(t.body) + " AND DEFINER = CURRENT_USER()"
 }
 
 // sqlText: s as a string literal of MySQL and MariaDB, with or without NO_BACKSLASH_ESCAPES (s has
@@ -774,21 +785,38 @@ func replacedTrigger(stmts []string, i int) (triggerDef, bool) {
 }
 
 // unchangedTrigger: the trigger is there as t makes it, by this user (the DEFINER a CREATE
-// would give it). fxa-policy then leaves it alone: no moment without it while fxa-auth serves,
-// and no "already exists" when two run at once. Changed (a new release, another user): dropped
-// and made again, a few milliseconds without it (docs/accounts.md#linking-a-login-to-an-existing-account)
+// would give it): triggerMatch, as the admin UI's function counts it. fxa-policy then leaves it
+// alone: no moment without it while fxa-auth serves, and no "already exists" when two run at
+// once. Changed (a new release, another user): dropped and made again, a few milliseconds
+// without it (docs/accounts.md#linking-a-login-to-an-existing-account)
 func unchangedTrigger(ctx context.Context, db *sql.DB, t triggerDef) (bool, error) {
-	var timing, event, table, body, definer, user string
-	err := db.QueryRowContext(ctx, `SELECT ACTION_TIMING, EVENT_MANIPULATION, EVENT_OBJECT_TABLE, ACTION_STATEMENT, DEFINER, CURRENT_USER()
-		FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ? AND EVENT_OBJECT_SCHEMA = ?`, t.schema, t.name, t.schema).
-		Scan(&timing, &event, &table, &body, &definer, &user)
-	if err == sql.ErrNoRows {
-		return false, nil
-	}
-	if err != nil {
+	var args []any
+	where := triggerMatch(t, func(v string) string {
+		args = append(args, v)
+		return "?"
+	})
+	var n int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE "+where, args...).Scan(&n); err != nil {
 		return false, err
 	}
-	return timing == t.timing && event == t.event && table == t.table && strings.TrimSpace(body) == t.body && definer == user, nil
+	return n == 1, nil
+}
+
+// checkLinkGuard: with refuse, the admin UI's function counts both triggers, as fxa-policy just
+// made or kept them. Otherwise its comparison and the server's stored triggers differ (a server
+// that keeps the body otherwise): fxa-policy stops, the accounts do not start
+func checkLinkGuard(ctx context.Context, db *sql.DB, mode string) error {
+	if mode != linkExistingRefuse {
+		return nil
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, "SELECT "+linkGuardFunction+"()").Scan(&n); err != nil {
+		return fmt.Errorf("the link guard: %w", err)
+	}
+	if n != 2 {
+		return fmt.Errorf("the link guard: %s() counts %d of its 2 triggers right after they were installed (FXA_SSO_LINK_EXISTING=refuse): the server keeps them otherwise than fxa-policy compares them, report it (docs/accounts.md#linking-a-login-to-an-existing-account)", linkGuardFunction, n)
+	}
+	return nil
 }
 
 // fxaStartSQL: what fxa-policy installs, as ADMIN_ACCESS_EXTERNAL and FXA_SSO_LINK_EXISTING say
@@ -1078,6 +1106,9 @@ func fxaInit(ctx context.Context) error {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("%s: %w", strings.SplitN(stmt, "\n", 2)[0], err)
 		}
+	}
+	if err := checkLinkGuard(ctx, db, linkExisting); err != nil {
+		return err
 	}
 	if err := allowlistBinary(ctx, db); err != nil {
 		return fmt.Errorf("ffs.signup_allowlist: %w", err)
