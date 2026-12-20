@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -439,11 +442,13 @@ func TestFlushAllOrNone(t *testing.T) {
 	}
 }
 
-// TestStatsdNotFinite: NaN and ±Inf values are no metric (a row the database could refuse)
+// TestStatsdNotFinite: NaN, ±Inf and values over maxValue are no metric (a row the
+// database could refuse, sums that overflow): a counter's too after its sample rate
 func TestStatsdNotFinite(t *testing.T) {
 	r := &Recorder{current: map[string]*metric{}, cumulative: map[string]*metric{}}
-	r.receive("sync:1", "syncstorage.x:NaN|ms\nsyncstorage.y:Inf|ms\nsyncstorage.z:-Inf|c\nsyncstorage.w:2|ms\n")
-	for _, n := range []string{"syncstorage.x", "syncstorage.y", "syncstorage.z"} {
+	r.receive("sync:1", "syncstorage.x:NaN|ms\nsyncstorage.y:Inf|ms\nsyncstorage.z:-Inf|c\nsyncstorage.w:2|ms\n"+
+		"syncstorage.big:1e308|ms\nsyncstorage.big:1e308|ms\nsyncstorage.huge:1e300|c\nsyncstorage.rated:1|c|@1e-300\n")
+	for _, n := range []string{"syncstorage.x", "syncstorage.y", "syncstorage.z", "syncstorage.big", "syncstorage.huge", "syncstorage.rated"} {
 		if r.current[n] != nil || r.cumulative[n] != nil {
 			t.Errorf("%s kept", n)
 		}
@@ -460,7 +465,7 @@ func TestFlushDropsABadRow(t *testing.T) {
 	f := &fakeFxa{}
 	f.execErr = func(query string, args []driver.Value) error {
 		if strings.Contains(query, "ffs_metrics") && len(args) > 1 && args[1] == "syncstorage.bad" {
-			return errors.New("out of range")
+			return &mysql.MySQLError{Number: 1264, Message: "Out of range value for column 'count'"}
 		}
 		return nil
 	}
@@ -536,5 +541,200 @@ func TestFlushInChunks(t *testing.T) {
 	r.flush()
 	if r.pastAt != nil {
 		t.Errorf("left: %d", len(r.pastAt))
+	}
+}
+
+// inTx: the fake's last statement is in a transaction (a BEGIN not ended yet)
+func inTx(f *fakeFxa) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := len(f.execs) - 2; i >= 0; i-- {
+		switch f.execs[i] {
+		case "BEGIN":
+			return true
+		case "COMMIT", "ROLLBACK":
+			return false
+		}
+	}
+	return false
+}
+
+// metricExecs: the upserts of ffs_metrics from statement from on, those after the last
+// ROLLBACK (row by row) if after is set: their "minute name" and count
+func metricExecs(f *fakeFxa, from int, after bool) map[string]int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if after {
+		for i := from; i < len(f.execs); i++ {
+			if f.execs[i] == "ROLLBACK" {
+				from = i + 1
+			}
+		}
+	}
+	got := map[string]int64{}
+	for i := from; i < len(f.execs); i++ {
+		if a := f.args[i]; len(a) == 4 && strings.Contains(f.execs[i], "ffs_metrics") {
+			got[fmt.Sprintf("%v %v", a[0], a[1])] += a[2].(int64)
+		}
+	}
+	return got
+}
+
+func flushTestRecorder(f *fakeFxa) *Recorder {
+	r := fakeRecorder(f)
+	now := time.Unix(1_800_000_000/60*60, 0)
+	r.clock = func() time.Time { return now }
+	return r
+}
+
+// TestFlushOutageKeepsAll: the database down for two flushes (every statement fails): no
+// row dropped, all kept; written once each when it is back
+func TestFlushOutageKeepsAll(t *testing.T) {
+	f := &fakeFxa{}
+	down := true
+	f.execErr = func(query string, _ []driver.Value) error {
+		if down && strings.Contains(query, "ffs_metrics") {
+			return driver.ErrBadConn
+		}
+		return nil
+	}
+	r := flushTestRecorder(f)
+	r.receive("sync:1", lineGet+lineVerified)
+	r.flush()
+	r.flush()
+	if len(r.pastAt) != 4 || !r.flushFailed {
+		t.Fatalf("after two failed flushes: %v %v", r.pastAt, r.flushFailed)
+	}
+	down = false
+	before := len(f.statements())
+	r.flush()
+	if got := metricExecs(f, before, false); len(got) != 4 || r.pastAt != nil || r.flushFailed {
+		t.Errorf("back: %v, left %v", got, r.pastAt)
+	}
+}
+
+// TestFlushOutageMidPass: the database lost during the row-by-row pass: the row written
+// stays written, the one that failed and the rest are kept, none dropped
+func TestFlushOutageMidPass(t *testing.T) {
+	f := &fakeFxa{}
+	singles := 0
+	f.execErr = func(query string, _ []driver.Value) error {
+		if !strings.Contains(query, "ffs_metrics") {
+			return nil
+		}
+		if inTx(f) {
+			return driver.ErrBadConn
+		}
+		if singles++; singles > 1 {
+			return errors.New("connection refused")
+		}
+		return nil
+	}
+	r := flushTestRecorder(f)
+	r.receive("sync:1", lineGet+lineVerified)
+	r.flush()
+	before := len(f.statements())
+	r.flush()
+	if got := metricExecs(f, before, true); len(got) != 2 {
+		t.Errorf("tried row by row: %v, want 2 (one written, one failed)", got)
+	}
+	if len(r.pastAt) != 3 || !r.flushFailed {
+		t.Errorf("kept: %v %v, want the 3 not written", r.pastAt, r.flushFailed)
+	}
+}
+
+// TestFlushFailedReset: a failure after a flush that worked is a plain requeue, no row by
+// row: flushFailed was reset
+func TestFlushFailedReset(t *testing.T) {
+	f := &fakeFxa{}
+	down := true
+	f.execErr = func(query string, _ []driver.Value) error {
+		if down && strings.Contains(query, "ffs_metrics") {
+			return driver.ErrBadConn
+		}
+		return nil
+	}
+	r := flushTestRecorder(f)
+	r.receive("sync:1", lineGet)
+	r.flush()
+	down = false
+	r.flush()
+	if r.flushFailed {
+		t.Fatal("flushFailed after a flush that worked")
+	}
+	down = true
+	r.receive("sync:1", lineGet)
+	before := len(f.statements())
+	r.flush()
+	if got := metricExecs(f, before, true); len(got) != 0 {
+		t.Errorf("row by row after one failure: %v", got)
+	}
+	if len(r.pastAt) != 3 {
+		t.Errorf("kept: %v", r.pastAt)
+	}
+}
+
+// TestFlushPassDeadline: the row-by-row pass stops at flushEachTime (a slow database), the
+// rows not tried kept, none dropped; a flush within a short time (the shutdown) returns
+func TestFlushPassDeadline(t *testing.T) {
+	defer func(d time.Duration) { flushEachTime = d }(flushEachTime)
+	flushEachTime = 60 * time.Millisecond
+	f := &fakeFxa{}
+	f.execErr = func(query string, _ []driver.Value) error {
+		if !strings.Contains(query, "ffs_metrics") {
+			return nil
+		}
+		if inTx(f) {
+			return driver.ErrBadConn
+		}
+		time.Sleep(25 * time.Millisecond)
+		return nil
+	}
+	r := flushTestRecorder(f)
+	for i := range 20 {
+		r.addPast(int64(i+1)*60000, tokenRequestsMetric, 1)
+	}
+	r.flush()
+	before := len(f.statements())
+	start := time.Now()
+	r.flush()
+	written := len(metricExecs(f, before, true))
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("the pass took %v", took)
+	}
+	if written == 0 || written >= 20 || written+len(r.pastAt) != 20 || !r.flushFailed {
+		t.Errorf("%d written, %d kept: want some written, the rest kept", written, len(r.pastAt))
+	}
+	// the shutdown's flush: bounded by its own time, under the pass's, the rest kept
+	flushEachTime = 10 * time.Second
+	r = flushTestRecorder(f)
+	for i := range 100 {
+		r.addPast(int64(i+1)*60000, tokenRequestsMetric, 1)
+	}
+	r.flushFailed = true
+	start = time.Now()
+	r.flushWithin(50 * time.Millisecond)
+	if took := time.Since(start); took > time.Second || len(r.pastAt) == 0 {
+		t.Errorf("the shutdown's flush took %v, %d kept", took, len(r.pastAt))
+	}
+}
+
+// TestDataError: only the database's refusals of a row's data are dropped
+func TestDataError(t *testing.T) {
+	for err, want := range map[error]bool{
+		&mysql.MySQLError{Number: 1264}:                           true,
+		&mysql.MySQLError{Number: 1366}:                           true,
+		fmt.Errorf("upsert: %w", &mysql.MySQLError{Number: 1406}): true,
+		&mysql.MySQLError{Number: 1213}:                           false, // a deadlock
+		&mysql.MySQLError{Number: 2013}:                           false, // connection lost
+		&pgconn.PgError{Code: "22003"}:                            true,  // numeric value out of range
+		&pgconn.PgError{Code: "08006"}:                            false, // connection failure
+		&pgconn.PgError{Code: "40P01"}:                            false, // a deadlock
+		driver.ErrBadConn:                                         false,
+		errors.New("i/o timeout"):                                 false,
+	} {
+		if got := dataError(err); got != want {
+			t.Errorf("%v: %v", err, got)
+		}
 	}
 }
