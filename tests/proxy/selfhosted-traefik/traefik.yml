@@ -10,6 +10,7 @@ http:
     # the Sync server (SYNC_PUBLIC_URL), to SYNC_EXPORT_PORT
     ffs-sync:
       rule: "Host(`sync.example.com`) && !Path(`/__error__`)"
+      priority: 24
       entryPoints: [https, https6]
       service: ffs-sync
       middlewares: [ffs-sync-body]

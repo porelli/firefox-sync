@@ -16,6 +16,7 @@ services:
       traefik.docker.network: ffs-proxy
       # the Sync server (SYNC_PUBLIC_URL), to SYNC_EXPORT_PORT
       traefik.http.routers.ffs-sync.rule: "Host(`sync.example.com`) && !Path(`/__error__`)"
+      traefik.http.routers.ffs-sync.priority: "24"
       traefik.http.routers.ffs-sync.entrypoints: https,https6
       traefik.http.routers.ffs-sync.service: ffs-sync
       traefik.http.routers.ffs-sync.tls.certresolver: le

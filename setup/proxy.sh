@@ -383,6 +383,16 @@ traefik_rule() {
         *) printf 'Host(`%s`) && PathPrefix(`%s`)' "${R_HOST}" "${R_PATH}" ;;
     esac
 }
+# the priority of a route, when it has one: 1000 for a path, so that it comes before its host's
+# route; for the Sync server's route, whose rule leaves /__error__ out, the length of its rule
+# without that (Traefik's default priority), so that the longer rule ranks it where it always was
+# against your other routers of that host
+traefik_priority() {
+    case "${R_PATH}" in
+        /) if [ "${R_NAME}" = sync ]; then local rule; rule=$(printf 'Host(`%s`)' "${R_HOST}"); printf '%s' "${#rule}"; fi ;;
+        *) printf '1000' ;;
+    esac
+}
 # the middlewares of a route, comma-separated
 traefik_middlewares() {
     local p=${1}
@@ -404,7 +414,7 @@ traefik_redirect_rule() {
 }
 # render_traefik_file: the dynamic configuration of the file provider, the stack on this host
 render_traefik_file() {
-    local p r mw ep resolver http rule one=""
+    local p r mw ep pr resolver http rule one=""
     p=$(proxy_prefix "${1}") resolver=$(proxy_env TRAEFIK_CERTRESOLVER) http=$(proxy_env TRAEFIK_HTTP_ENTRYPOINT)
     # one certificate for all: in tls.certificates below, no resolver
     proxy_certs_one && one=yes resolver=""
@@ -417,7 +427,8 @@ render_traefik_file() {
         proxy_split "${r}"
         printf '    # %s\n    %s-%s:\n' "$(proxy_what "${R_NAME}")" "${p}" "${R_NAME}"
         printf '      rule: "%s"\n' "$(traefik_rule)"
-        case "${R_PATH}" in /) ;; *) printf '      priority: 1000\n' ;; esac
+        pr=$(traefik_priority)
+        [ -z "${pr}" ] || printf '      priority: %s\n' "${pr}"
         ep=$(traefik_entrypoints)
         printf '      entryPoints: [%s]\n' "$(printf '%s' "${ep}" | sed 's/,/, /g')"
         printf '      service: %s-%s\n' "${p}" "${R_NAME}"
@@ -460,7 +471,7 @@ render_traefik_file() {
 # render_traefik_labels: a compose file (COMPOSE_FILE, PROXY=traefik) that puts the public
 # containers on TRAEFIK_NETWORK too, with the labels of Traefik's Docker provider for them
 render_traefik_labels() {
-    local p r svc services="" net resolver http mw rule port
+    local p r svc services="" net resolver http mw rule port pr
     p=$(proxy_prefix compose) net=$(traefik_network) resolver=$(proxy_env TRAEFIK_CERTRESOLVER) http=$(proxy_env TRAEFIK_HTTP_ENTRYPOINT)
     proxy_header "Firefox Sync behind your Traefik, its Docker provider (PROXY=traefik): a compose file of" \
         "COMPOSE_FILE, which puts the public containers on ${net} (TRAEFIK_NETWORK) with the labels of" \
@@ -482,7 +493,8 @@ render_traefik_labels() {
             port=${R_NET##*:}
             printf '      # %s\n' "$(proxy_what "${R_NAME}")"
             printf '      traefik.http.routers.%s-%s.rule: "%s"\n' "${p}" "${R_NAME}" "$(traefik_rule)"
-            case "${R_PATH}" in /) ;; *) printf '      traefik.http.routers.%s-%s.priority: "1000"\n' "${p}" "${R_NAME}" ;; esac
+            pr=$(traefik_priority)
+            [ -z "${pr}" ] || printf '      traefik.http.routers.%s-%s.priority: "%s"\n' "${p}" "${R_NAME}" "${pr}"
             printf '      traefik.http.routers.%s-%s.entrypoints: %s\n' "${p}" "${R_NAME}" "$(traefik_entrypoints)"
             printf '      traefik.http.routers.%s-%s.service: %s-%s\n' "${p}" "${R_NAME}" "${p}" "${R_NAME}"
             if proxy_tls; then
