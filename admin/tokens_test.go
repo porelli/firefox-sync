@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -699,7 +702,21 @@ func TestFlushPassDeadline(t *testing.T) {
 	before := len(f.statements())
 	start := time.Now()
 	r.flush()
-	written := len(metricExecs(f, before, true))
+	got := metricExecs(f, before, true)
+	written := len(got)
+	// the oldest minutes first (sortedKeys): a pass cut short writes those, the newest wait
+	for i := 1; i <= written; i++ {
+		if _, ok := got[fmt.Sprintf("%d %s", int64(i)*60000, tokenRequestsMetric)]; !ok {
+			t.Errorf("minute %d not among the %d written first: %v", i, written, slices.Sorted(func(yield func(string) bool) {
+				for k := range got {
+					if !yield(k) {
+						return
+					}
+				}
+			}))
+			break
+		}
+	}
 	if took := time.Since(start); took > 1500*time.Millisecond {
 		t.Errorf("the pass took %v", took)
 	}
@@ -724,11 +741,17 @@ func TestFlushPassDeadline(t *testing.T) {
 func TestDataError(t *testing.T) {
 	for err, want := range map[error]bool{
 		&mysql.MySQLError{Number: 1264}:                           true,
+		&mysql.MySQLError{Number: 1690}:                           true, // count + VALUES(count) over BIGINT
+		&mysql.MySQLError{Number: 1048}:                           true,
+		&mysql.MySQLError{Number: 1265}:                           true,
+		&mysql.MySQLError{Number: 1292}:                           true,
+		&mysql.MySQLError{Number: 1367}:                           true,
 		&mysql.MySQLError{Number: 1366}:                           true,
 		fmt.Errorf("upsert: %w", &mysql.MySQLError{Number: 1406}): true,
 		&mysql.MySQLError{Number: 1213}:                           false, // a deadlock
 		&mysql.MySQLError{Number: 2013}:                           false, // connection lost
 		&pgconn.PgError{Code: "22003"}:                            true,  // numeric value out of range
+		&pgconn.PgError{Code: "22001"}:                            true,  // string data right truncation
 		&pgconn.PgError{Code: "08006"}:                            false, // connection failure
 		&pgconn.PgError{Code: "40P01"}:                            false, // a deadlock
 		driver.ErrBadConn:                                         false,
@@ -737,5 +760,36 @@ func TestDataError(t *testing.T) {
 		if got := dataError(err); got != want {
 			t.Errorf("%v: %v", err, got)
 		}
+	}
+}
+
+// TestStopWaitsForTheLastFlush: at a stop the recorder's last flush ends before stop
+// returns (and so serve, and the process): the last minute of counts is written
+func TestStopWaitsForTheLastFlush(t *testing.T) {
+	f := &fakeFxa{}
+	f.execErr = func(query string, _ []driver.Value) error {
+		if strings.Contains(query, "ffs_metrics") {
+			time.Sleep(200 * time.Millisecond)
+		}
+		return nil
+	}
+	r := fakeRecorder(f)
+	r.receive("sync:1", lineGet)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := r.start(ctx)
+	cancel()
+	shutdown, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelShutdown()
+	stop(shutdown, []*http.Server{{}}, done)
+	if st := f.statements(); len(st) == 0 || st[len(st)-1] != "COMMIT" {
+		t.Errorf("stop returned before the last flush ended: %v", st)
+	}
+	// a flush that does not end: stop returns at the end of its time
+	start := time.Now()
+	short, cancelShort := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelShort()
+	stop(short, nil, make(chan struct{}))
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("stop waited %v", took)
 	}
 }

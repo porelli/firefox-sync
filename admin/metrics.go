@@ -308,6 +308,16 @@ func (r *Recorder) listen(ctx context.Context, addr string) error {
 }
 
 // run writes the counters of every minute, and drops what is older than the retention
+// start runs the recorder (run) until ctx ends: closes the channel after its last flush
+func (r *Recorder) start(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.run(ctx)
+	}()
+	return done
+}
+
 func (r *Recorder) run(ctx context.Context) {
 	// how often the counters are written (the tests shorten it)
 	tick := time.NewTicker(time.Duration(envInt("METRICS_FLUSH_SECONDS", 60)) * time.Second)

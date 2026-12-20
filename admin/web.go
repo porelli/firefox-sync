@@ -240,7 +240,7 @@ func serve(ctx context.Context) error {
 		log.Printf("ADMIN_DB_PASSWORD is not set: the event log is in the tokenserver database, which the Sync server's user can change (%s)",
 			ownDBHint(deploy))
 	}
-	go rec.run(ctx)
+	recDone := rec.start(ctx)
 	go func() {
 		if err := rec.listen(ctx, env("METRICS_LISTEN", ":8125")); err != nil {
 			log.Printf("metrics: %v", err)
@@ -312,10 +312,21 @@ func serve(ctx context.Context) error {
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		for _, s := range servers {
-			s.Shutdown(shutdown)
-		}
+		stop(shutdown, servers, recDone)
 		return nil
+	}
+}
+
+// stop shuts the servers down and waits for the recorder's last flush (done), both
+// within ctx: the flush runs since the stop began, next to the servers' shutdown
+func stop(ctx context.Context, servers []*http.Server, done <-chan struct{}) {
+	for _, s := range servers {
+		s.Shutdown(ctx)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		log.Printf("metrics: the last flush did not end in time")
 	}
 }
 
