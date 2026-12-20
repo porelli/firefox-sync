@@ -67,9 +67,10 @@ while IFS= read -r path || [ -n "${path}" ]; do
     # tests/podman.sh compares its Quadlets with them (prepare_functions.sh reads every
     # compose/*.yml); the check of the accounts images' fixes, sourced by both
     compose/fxa*.yml | compose/caddy.yml | tests/fxa_fix.sh) jobs="podman fxa" ;;
-    # tests/e2e.sh only: its helpers, the Python tests it runs in the app container, its
-    # compose override (and the Dex and the notification sink that override starts)
-    tests/e2e.sh | tests/db_setup.sh | tests/fake_dump_1412.sh | tests/hung_syncserver.sh \
+    # tests/e2e.sh only: its helpers (tests/sync_logs.sh also tests/migrate.sh's, local only),
+    # the Python tests it runs in the app container, its compose override (and the Dex and the
+    # notification sink that override starts)
+    tests/e2e.sh | tests/db_setup.sh | tests/fake_dump_1412.sh | tests/hung_syncserver.sh | tests/sync_logs.sh \
       | tests/migrate_client.py | tests/test_client_flow.py | tests/test_sync_allowlist.py \
       | tests/test_admin_sync.py | tests/test_admin_auth.py | tests/dex.yml \
       | tests/compose/sync.yml) jobs="compose" ;;

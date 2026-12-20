@@ -232,6 +232,9 @@ FAILED=0
 # compose_healthy, the healthchecks of the stack
 # shellcheck source=tests/healthy.sh
 source "${TESTS}/healthy.sh"
+# sync_log_errors, the panics and errors reported in the Sync server's log
+# shellcheck source=tests/sync_logs.sh
+source "${TESTS}/sync_logs.sh"
 check() { if [ "$1" = "$2" ]; then echo "PASS: $3"; else echo "FAIL: $3 (expected '$2', got '$1')"; FAILED=1; return 1; fi; }
 # -f compose/... without --env-file .env: compose reads compose/.env (none), so it stops, and says why
 check "$(cd "${CODE}" && env -i PATH="${PATH}" HOME="${HOME}" ${DOCKER_HOST:+DOCKER_HOST="${DOCKER_HOST}"} docker compose -f compose/sync.yml -f "compose/sync-${SYNC_FILE}.yml" config -q > "${WORK}/no-env.log" 2>&1; echo $?) $(grep -q 'required variable SYNC_MASTER_SECRET is missing a value: set it in .env' "${WORK}/no-env.log" && echo 1)" \
@@ -1643,7 +1646,28 @@ check "$?" 0 "upstream storage tests"
 racy_run test_storage.py
 
 echo "== errors in syncstorage logs"
-check "$(dc logs syncstorage 2>&1 | grep -ciE 'panicked|"status":5[0-9][0-9]')" 0 "no panics or 5xx in syncstorage logs"
+# the pattern still finds each format (tests/sync_logs.sh), else the next check passes for good
+check "$(sync_logs_selftest)" ok "the log check finds a panic and a 5xx in each log format"
+errors=$(dc logs syncstorage 2>&1 | sync_log_errors)
+check "$(grep -c . <<< "${errors}")" 0 "no panics or 5xx in syncstorage logs" || head -5 <<< "${errors}"
+# and in the log of this version: upstream's /__error__ answers 500, reports its error ("Oh
+# Noes!") and panics a thread of its own (the server keeps running). After the check above,
+# which it would fail
+reported() { dc logs syncstorage 2>&1 | sync_log_reported | grep -c 'Oh Noes!'; }
+code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/__error__")
+for _ in $(seq 1 10); do [ "$(reported)" -gt 0 ] && break; sleep 1; done
+check "${code} $(reported)" "500 1" "GET /__error__: a 500, which the log check finds (SYNC_HUMAN_LOGS=1)"
+dc logs syncstorage 2>&1 | sync_log_reported | grep -m1 'Oh Noes!'
+# the MozLog JSON of SYNC_HUMAN_LOGS=false: a second server of the same image, on its own
+json_log=${PROJECT}-json-log
+dc run -d --rm --no-deps --name "${json_log}" -e SYNC_HUMAN_LOGS=false --entrypoint /bin/sh syncstorage -c 'exec /app/bin/syncserver' > /dev/null
+for _ in $(seq 1 60); do docker exec "${json_log}" curl -sf -o /dev/null http://localhost:8000/__heartbeat__ 2> /dev/null && break; sleep 1; done
+code=$(docker exec "${json_log}" curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/__error__)
+for _ in $(seq 1 10); do docker logs "${json_log}" 2>&1 | grep -q '"error_type"' && break; sleep 1; done
+check "${code} $(docker logs "${json_log}" 2>&1 | sync_log_reported | grep -c '^{.*"Severity":3,.*Oh Noes!')" "500 1" \
+  "GET /__error__ with SYNC_HUMAN_LOGS=false: a 500, which the log check finds in the JSON"
+docker logs "${json_log}" 2>&1 | sync_log_reported | grep -m1 'Oh Noes!'
+docker rm -f "${json_log}" > /dev/null 2>&1
 
 echo "== upstream tokenserver integration tests (SYNC_MAX_USERS raised, they create many users)"
 # FxA's data deletion endpoint (DELETE /1.0/users/<fxa_uid>/storage, 0.25.0, upstream

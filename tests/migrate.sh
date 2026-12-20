@@ -67,6 +67,9 @@ CODE=$(dirname "${TESTS}")
 GUIDE=("${CODE}/docs/migrating.md" "${CODE}/docs/upgrading.md")
 # shellcheck source=tests/slot.sh
 source "${TESTS}/slot.sh"
+# sync_log_errors, the panics and errors reported in the Sync server's log
+# shellcheck source=tests/sync_logs.sh
+source "${TESTS}/sync_logs.sh"
 # the images of the repository this runs in (vm.sh gives those of its remote)
 repository_slug() {
   [ -n "${GITHUB_REPOSITORY:-}" ] && { echo "${GITHUB_REPOSITORY}"; return; }
@@ -99,6 +102,14 @@ PULLED=()
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; FAILED=1; return 1; }
 check() { if [ "$1" = "$2" ]; then pass "$3"; else fail "$3 (expected '$2', got '$1')"; fi; }
+# sync_log_check: no panic or 5xx in the log of the new stack's Sync server (tests/sync_logs.sh),
+# with a pattern that still finds them in each log format
+sync_log_check() {
+  local errors
+  check "$(sync_logs_selftest)" ok "the log check finds a panic and a 5xx in each log format"
+  errors=$(dst logs syncstorage 2>&1 | sync_log_errors)
+  check "$(grep -c . <<< "${errors}")" 0 "no panics or 5xx in the Sync server's logs" || head -5 <<< "${errors}"
+}
 rnd() { tr -dc '[:alnum:]' < /dev/urandom | head -c 24; }
 
 # a command (or lines run together in one shell) as the guide has it, in the current directory
@@ -310,7 +321,7 @@ dst_verify() {
   check "$?" 0 "SYNC_MAX_USERS=3: the third account is let in"
   client "$(dst_net)" http://syncstorage:8000 "${domain}" check
   check "$?" 0 "the client reads its data back after the restart"
-  check "$(dst logs syncstorage 2>&1 | grep -ciE 'panicked|"status":5[0-9][0-9]')" 0 "no panics or 5xx in the Sync server's logs"
+  sync_log_check
 }
 
 # ---------- the old stacks ----------
@@ -1023,7 +1034,7 @@ scenario_watchtower() {
   check "$(wait_init)" 0 "init container exit code (MAX_USERS=3)"
   client "${DST_PROJECT}_default" http://syncstorage:8000 "${OLD_DOMAIN}" new carol ok
   check "$?" 0 "MAX_USERS=3 in the .env of before: the third account is let in"
-  check "$(dst logs syncstorage 2>&1 | grep -ciE 'panicked|"status":5[0-9][0-9]')" 0 "no panics or 5xx in the Sync server's logs"
+  sync_log_check
 }
 
 # that release's Quadlets (Podman, systemd --user; MariaDB, as it had them): podman auto-update
