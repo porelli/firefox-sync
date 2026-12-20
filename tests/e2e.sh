@@ -1648,7 +1648,12 @@ racy_run test_storage.py
 echo "== errors in syncstorage logs"
 # the pattern still finds each format (tests/sync_logs.sh), else the next check passes for good
 check "$(sync_logs_selftest)" ok "the log check finds a panic and a 5xx in each log format"
-errors=$(dc logs syncstorage 2>&1 | sync_log_errors)
+# On PostgreSQL the trigger of SYNC_ALLOWED_ACCOUNTS refuses an account by skipping its row (an
+# exception would undo the record of the refusal, db/postgres/init/allowlist.sql): the
+# tokenserver then finds no user, a 500 "Record not found" (the allowlist's tests make them)
+expected=""
+[ "${BACKEND}" = postgres ] && expected="A database error occurred: Record not found"
+errors=$(dc logs syncstorage 2>&1 | sync_log_errors "${expected}")
 check "$(grep -c . <<< "${errors}")" 0 "no panics or 5xx in syncstorage logs" || head -5 <<< "${errors}"
 # and in the log of this version: upstream's /__error__ answers 500, reports its error ("Oh
 # Noes!") and panics a thread of its own (the server keeps running). After the check above,

@@ -107,7 +107,7 @@ check() { if [ "$1" = "$2" ]; then pass "$3"; else fail "$3 (expected '$2', got 
 sync_log_check() {
   local errors
   check "$(sync_logs_selftest)" ok "the log check finds a panic and a 5xx in each log format"
-  errors=$(dst logs syncstorage 2>&1 | sync_log_errors)
+  errors=$(dst logs syncstorage 2>&1 | sync_log_errors "")
   check "$(grep -c . <<< "${errors}")" 0 "no panics or 5xx in the Sync server's logs" || head -5 <<< "${errors}"
 }
 rnd() { tr -dc '[:alnum:]' < /dev/urandom | head -c 24; }
