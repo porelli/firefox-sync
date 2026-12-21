@@ -4,7 +4,8 @@
 # Usage: git diff --name-only BASE HEAD | .github/scripts/affected.sh
 #
 # Reads the changed paths on stdin, one per line. Prints, for GITHUB_OUTPUT:
-#   compose=true|false  job test        (tests/e2e.sh, the docker compose stack)
+#   compose=true|false  job test        (tests/e2e.sh, the docker compose stack), and
+#                       test-collation (tests/collation.sh)
 #   podman=true|false   job test-podman (tests/podman.sh, the Quadlets and compose on Podman)
 #   fxa=true|false      job test-fxa    (tests/e2e-fxa.sh, the self-hosted accounts)
 # and on stderr each path with the jobs it needs. No path at all: every job (an empty diff
@@ -69,8 +70,9 @@ while IFS= read -r path || [ -n "${path}" ]; do
     compose/fxa*.yml | compose/caddy.yml | tests/fxa_fix.sh) jobs="podman fxa" ;;
     # tests/e2e.sh only: its helpers (tests/sync_logs.sh also tests/migrate.sh's, local only),
     # the Python tests it runs in the app container, its compose override (and the Dex and the
-    # notification sink that override starts)
-    tests/e2e.sh | tests/db_setup.sh | tests/fake_dump_1412.sh | tests/hung_syncserver.sh | tests/sync_logs.sh \
+    # notification sink that override starts); and tests/collation.sh, of job test-collation,
+    # which runs with job test
+    tests/e2e.sh | tests/collation.sh | tests/db_setup.sh | tests/fake_dump_1412.sh | tests/hung_syncserver.sh | tests/sync_logs.sh \
       | tests/migrate_client.py | tests/test_client_flow.py | tests/test_sync_allowlist.py \
       | tests/test_admin_sync.py | tests/test_admin_auth.py | tests/dex.yml \
       | tests/compose/sync.yml) jobs="compose" ;;

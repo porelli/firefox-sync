@@ -70,6 +70,7 @@ expect "true true false" docs/upgrading.md
 expect "true false false" tests/e2e.sh
 expect "true false false" tests/compose/sync.yml
 expect "true false false" tests/db_setup.sh
+expect "true false false" tests/collation.sh
 expect "true false false" tests/sync_logs.sh
 expect "true false false" tests/test_client_flow.py
 expect "true false false" tests/dex.yml

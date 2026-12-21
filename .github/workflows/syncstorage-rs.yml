@@ -690,6 +690,34 @@ jobs:
           PG_MAJOR_MOVE: ${{ matrix.pg_major_move }}
         run: ./tests/e2e.sh ${{ matrix.database_backend }}
 
+  ## The MySQL/MariaDB init and the admin UI on databases of mixed collations ##
+  # tests/collation.sh: a server with collation-server=utf8mb4_general_ci, databases and tables in
+  # other collations (a server of its own, a moved users table, the allowlist's tables of
+  # before), the init container's SQL of this checkout, the sign-ups, the node load and the admin
+  # UI's allowlist (admin/collation_test.go). No image of this workflow: it runs with job test
+  # (job changes), without waiting for the builds
+  test-collation:
+    needs: changes
+    if: needs.changes.outputs.compose == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          # as admin.yml's unit tests
+          go-version: stable
+          cache-dependency-path: admin/go.sum
+
+      - name: Collations (MariaDB lts, MySQL 8.0, 8 and lts)
+        run: ./tests/collation.sh mariadb:lts mysql:8.0 mysql:8 mysql:lts
+
   ## Test rootless podman (quadlets, docker compose on the Podman socket) ##
   test-podman:
     needs:
@@ -867,6 +895,7 @@ jobs:
       - build-and-push-containers
       - test
       - test-podman
+      - test-collation
     # the multi-arch tags from the default branch only: other branches build and test (an
     # unmerged pin in upstream-patches.yml never reaches them). On main every test job runs
     # (job changes), and each of these must pass: a skipped one skips the publishing too
