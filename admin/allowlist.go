@@ -80,10 +80,26 @@ func (s *SyncDB) AllowlistOn(ctx context.Context) (bool, error) {
 	return n > 0, err
 }
 
+// allowedAccountsQuery: the list, with whether each account syncs (a row in users). On MariaDB
+// and MySQL the email is compared in utf8mb4_general_ci, named: users is upstream's table, in
+// the collation of the server it was made on (utf8mb3, or utf8mb4 converted there,
+// docs/migrating.md), the uid in sync_allowed_accounts' (utf8mb4_bin, or the server's default
+// for utf8mb4 in a table of before, or another system's with ADMIN_ACCESS_EXTERNAL). Two
+// collations of utf8mb4 in one LIKE are an error (1267, Illegal mix of collations): the overview
+// failed. Named, it wins, case-insensitive as before (tests/collation.sh runs it on MariaDB
+// and MySQL). PostgreSQL: both text in the database's collation, compared as they are
+func allowedAccountsQuery(postgres bool) string {
+	email := "CONVERT(u.email USING utf8mb4) COLLATE utf8mb4_general_ci"
+	if postgres {
+		email = "u.email"
+	}
+	return `SELECT a.uid, a.note, a.added_at, a.added_by,
+		CASE WHEN EXISTS (SELECT 1 FROM users u WHERE ` + email + ` LIKE CONCAT(a.uid, '@%')) THEN 1 ELSE 0 END
+		FROM sync_allowed_accounts a ORDER BY a.added_at, a.uid`
+}
+
 func (s *SyncDB) AllowedAccounts(ctx context.Context) ([]AllowedAccount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT a.uid, a.note, a.added_at, a.added_by,
-		CASE WHEN EXISTS (SELECT 1 FROM users u WHERE u.email LIKE CONCAT(a.uid, '@%')) THEN 1 ELSE 0 END
-		FROM sync_allowed_accounts a ORDER BY a.added_at, a.uid`)
+	rows, err := s.db.QueryContext(ctx, allowedAccountsQuery(s.postgres))
 	if err != nil {
 		return nil, err
 	}

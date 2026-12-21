@@ -411,3 +411,26 @@ func TestWatchNodeLoad(t *testing.T) {
 		t.Errorf("a day later: %+v", check)
 	}
 }
+
+// The overview's list names the collation of the email on MariaDB and MySQL (tests/collation.sh
+// runs it on those servers), and leaves PostgreSQL's query as it is: CONVERT ... USING is not
+// PostgreSQL
+func TestAllowedAccountsQuery(t *testing.T) {
+	for _, postgres := range []bool{false, true} {
+		fake := &fakeFxa{}
+		s := &SyncDB{db: sql.OpenDB(fake), postgres: postgres}
+		if _, err := s.AllowedAccounts(t.Context()); err != nil {
+			t.Fatalf("postgres %v: %v", postgres, err)
+		}
+		queries := fake.queried("FROM sync_allowed_accounts")
+		if len(queries) != 1 {
+			t.Fatalf("postgres %v: %d queries of the list", postgres, len(queries))
+		}
+		query := fake.queries[len(fake.queries)-1]
+		named := strings.Contains(query, "WHERE CONVERT(u.email USING utf8mb4) COLLATE utf8mb4_general_ci LIKE CONCAT(a.uid, '@%')")
+		plain := strings.Contains(query, "WHERE u.email LIKE CONCAT(a.uid, '@%')")
+		if named == postgres || plain != postgres {
+			t.Errorf("postgres %v: %s", postgres, query)
+		}
+	}
+}

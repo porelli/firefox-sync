@@ -175,7 +175,8 @@ allowed_sql() {
   if [ "${ALLOWED_MODE}" = off ]; then
     echo "DROP TRIGGER IF EXISTS BeforeInsertAllowedUser;"
   else
-    [ -z "${rows}" ] || echo "DELETE FROM sync_refused_accounts WHERE uid IN (SELECT uid FROM sync_allowed_accounts);"
+    # (named: the two tables may be of different starts, in different collations of utf8mb4)
+    [ -z "${rows}" ] || echo "DELETE FROM sync_refused_accounts WHERE uid COLLATE utf8mb4_bin IN (SELECT uid FROM sync_allowed_accounts);"
   fi
   echo "CALL ffs_resync_node_load(NULL);"
 }
@@ -349,11 +350,12 @@ if [ "${ALLOWED_MODE}" != off ]; then
   else
     why="MySQL with binary logging and enforce_gtid_consistency, or without myisam_recover_options"
   fi
+  # (in utf8mb4_bin, as sync_allowed_accounts: allowlist.sql says why; one of before keeps its own)
   refused_table="CREATE TABLE IF NOT EXISTS sync_refused_accounts (uid VARCHAR(64) PRIMARY KEY, first_at BIGINT NOT NULL,
     last_at BIGINT NOT NULL, attempts INT NOT NULL DEFAULT 1, rejected_at BIGINT NULL, rejected_by VARCHAR(255) NULL, reported_at BIGINT NULL,
     id BIGINT NOT NULL AUTO_INCREMENT UNIQUE)"
-  db "${MARIADB_DATABASE}" -e "${refused_table} ENGINE=${refused_engine} DEFAULT CHARSET=utf8mb4;" 2> /dev/null \
-    || db "${MARIADB_DATABASE}" -e "${refused_table} DEFAULT CHARSET=utf8mb4;" || { echo "✗ ERROR: Failed to create sync_refused_accounts"; exit 1; }
+  db "${MARIADB_DATABASE}" -e "${refused_table} ENGINE=${refused_engine} DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;" 2> /dev/null \
+    || db "${MARIADB_DATABASE}" -e "${refused_table} DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;" || { echo "✗ ERROR: Failed to create sync_refused_accounts"; exit 1; }
   refused_now=$(engine_of)
   if [ "${refused_now,,}" != "${refused_engine,,}" ]; then
     db "${MARIADB_DATABASE}" -e "ALTER TABLE sync_refused_accounts ENGINE=${refused_engine};" 2> /dev/null || true
@@ -378,7 +380,7 @@ if [ "${ALLOWED_MODE}" != off ]; then
       db "${MARIADB_DATABASE}" -e "REPAIR TABLE sync_refused_accounts;" > /dev/null || true
       if [ "$(db "${MARIADB_DATABASE}" -sN -e "CHECK TABLE sync_refused_accounts;" | awk -F'\t' '$3 == "status" { print $4 }')" != OK ]; then
         echo "WARNING: sync_refused_accounts could not be repaired: made again, its refusals lost"
-        db "${MARIADB_DATABASE}" -e "DROP TABLE sync_refused_accounts; ${refused_table} ENGINE=${refused_now} DEFAULT CHARSET=utf8mb4;" \
+        db "${MARIADB_DATABASE}" -e "DROP TABLE sync_refused_accounts; ${refused_table} ENGINE=${refused_now} DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;" \
           || { echo "✗ ERROR: Failed to create sync_refused_accounts again"; exit 1; }
       fi
     fi

@@ -5,13 +5,26 @@
 -- the allowlist is on.
 
 -- the account ids (the uid of a Mozilla account, the part before the @ of the tokenserver's
--- email) that may start to sync
+-- email) that may start to sync.
+-- The collations: a routine's parameters and variables are in the database's default collation,
+-- a table made with only DEFAULT CHARSET=utf8mb4 in the server's default for utf8mb4
+-- (utf8mb4_uca1400_ai_ci on MariaDB 11.2 and later, utf8mb4_0900_ai_ci on MySQL 8 and later).
+-- The two differ on a database or server with its own collation-server or COLLATE (a database
+-- of a MySQL 5.7-era or distribution configuration, or made before the server's upgrade), and
+-- comparing them is an error (1267, Illegal mix of collations): every sign-up and every change
+-- of the lists failed then. So the comparisons below name theirs, utf8mb4_bin: the uids are
+-- lowercase hexadecimal (and '*dropped*'), stored lowercased, so a binary comparison is exact.
+-- This table and sync_refused_accounts (db_init.sh) are made in utf8mb4_bin too: the same on
+-- every server (MariaDB and MySQL, any version), their primary key used by those comparisons,
+-- and binary wins over any other utf8mb4 collation where one is compared with another table.
+-- The tables of before keep theirs (no ALTER at every start): the named comparisons work with
+-- any of them.
 CREATE TABLE IF NOT EXISTS sync_allowed_accounts (
     uid VARCHAR(32) PRIMARY KEY,
     note VARCHAR(255) NOT NULL DEFAULT '',
     added_at BIGINT NOT NULL,
     added_by VARCHAR(255) NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- Called by the trigger BeforeInsertAllowedUser, before BeforeInsertUser (SYNC_MAX_USERS): an
 -- account not on the list is refused whether or not there is room, and recorded in
@@ -25,6 +38,8 @@ CREATE TABLE IF NOT EXISTS sync_allowed_accounts (
 -- the admin UI shows. 'allowed_accounts' not 'on' (or no row): everyone gets in.
 -- (While this is replaced at a start, the trigger finds no procedure: an INSERT fails then,
 -- it is never let in unchecked.)
+-- The email is compared in utf8mb4_general_ci, named, as in CheckUserLimit (db_init.sql): users is
+-- upstream's table, maybe in another collation than new_email's (above).
 DROP PROCEDURE IF EXISTS ffs_check_allowed_account;
 
 DELIMITER //
@@ -35,13 +50,13 @@ BEGIN
     DECLARE keep INT;
 
     IF EXISTS (SELECT 1 FROM config WHERE config_key = 'allowed_accounts' AND config_value = 'on')
-       AND NOT EXISTS (SELECT 1 FROM users WHERE email = new_email) THEN
+       AND NOT EXISTS (SELECT 1 FROM users WHERE email = CONVERT(new_email USING utf8mb4) COLLATE utf8mb4_general_ci) THEN
         SET account = LOWER(SUBSTRING_INDEX(new_email, '@', 1));
-        IF NOT EXISTS (SELECT 1 FROM sync_allowed_accounts WHERE uid = account) THEN
+        IF NOT EXISTS (SELECT 1 FROM sync_allowed_accounts WHERE uid = CONVERT(account USING utf8mb4) COLLATE utf8mb4_bin) THEN
             SET now_ms = CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000 AS SIGNED);
             SET account = LEFT(account, 64);
             SET keep = 1;
-            IF NOT EXISTS (SELECT 1 FROM sync_refused_accounts WHERE uid = account)
+            IF NOT EXISTS (SELECT 1 FROM sync_refused_accounts WHERE uid = CONVERT(account USING utf8mb4) COLLATE utf8mb4_bin)
                AND (SELECT COUNT(*) FROM sync_refused_accounts WHERE uid <> '*dropped*') >= 1000 THEN
                 DELETE FROM sync_refused_accounts
                 WHERE uid <> '*dropped*' AND rejected_at IS NULL AND reported_at IS NOT NULL
@@ -81,7 +96,7 @@ BEGIN
     INSERT INTO sync_allowed_accounts (uid, note, added_at, added_by)
     VALUES (LOWER(account), COALESCE(account_note, ''), CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000 AS SIGNED), by_whom)
     ON DUPLICATE KEY UPDATE note = VALUES(note);
-    DELETE FROM sync_refused_accounts WHERE uid = LOWER(account);
+    DELETE FROM sync_refused_accounts WHERE uid = CONVERT(LOWER(account) USING utf8mb4) COLLATE utf8mb4_bin;
 END //
 DELIMITER ;
 
@@ -90,7 +105,7 @@ DROP PROCEDURE IF EXISTS ffs_remove_allowed_account;
 DELIMITER //
 CREATE PROCEDURE ffs_remove_allowed_account(IN account VARCHAR(64))
 BEGIN
-    DELETE FROM sync_allowed_accounts WHERE uid = LOWER(account);
+    DELETE FROM sync_allowed_accounts WHERE uid = CONVERT(LOWER(account) USING utf8mb4) COLLATE utf8mb4_bin;
 END //
 DELIMITER ;
 
@@ -101,7 +116,7 @@ CREATE PROCEDURE ffs_reject_account(IN account VARCHAR(64), IN by_whom VARCHAR(2
 BEGIN
     UPDATE sync_refused_accounts
     SET rejected_at = CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000 AS SIGNED), rejected_by = by_whom
-    WHERE uid = LOWER(account) AND rejected_at IS NULL;
+    WHERE uid = CONVERT(LOWER(account) USING utf8mb4) COLLATE utf8mb4_bin AND rejected_at IS NULL;
 END //
 DELIMITER ;
 
@@ -113,7 +128,7 @@ CREATE PROCEDURE ffs_mark_refusal_reported(IN account VARCHAR(64))
 BEGIN
     UPDATE sync_refused_accounts
     SET reported_at = CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000 AS SIGNED)
-    WHERE uid = account AND reported_at IS NULL;
+    WHERE uid = CONVERT(account USING utf8mb4) COLLATE utf8mb4_bin AND reported_at IS NULL;
 END //
 DELIMITER ;
 

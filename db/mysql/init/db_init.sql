@@ -45,6 +45,15 @@ DELETE FROM config WHERE config_key = 'max_users_env';
 -- syncstorage-rs inserts a new row for an existing account when its keys
 -- change (e.g. password reset), so count accounts (emails), not rows, and
 -- never block an account that is already registered.
+-- The email is compared in utf8mb4_general_ci, named: users is upstream's table, utf8mb3 as its
+-- migrations make it, or utf8mb4 in whatever collation it was converted to on the server it
+-- came from (docs/migrating.md), and new_email is in this database's default collation. Two
+-- collations of utf8mb4 in one = are an error (1267, Illegal mix of collations): every INSERT
+-- into users, a new account's and a keys change's, failed then. Named, it wins over the
+-- column's, case-insensitive as the column's own collations are. The cost: the lookup_idx
+-- index on email is not used for this probe, so it reads the table of users at each INSERT,
+-- which the count below does already for a new account (a few rows per account, at the sizes
+-- of a self-hosted server).
 DROP PROCEDURE IF EXISTS CheckUserLimit;
 
 DELIMITER //
@@ -54,7 +63,7 @@ BEGIN
     DECLARE max_users_value VARCHAR(255) DEFAULT NULL;
     DECLARE max_users_setting INT;
 
-    IF NOT EXISTS (SELECT 1 FROM users WHERE email = new_email) THEN
+    IF NOT EXISTS (SELECT 1 FROM users WHERE email = CONVERT(new_email USING utf8mb4) COLLATE utf8mb4_general_ci) THEN
         -- Get max_users from config table, locking the row so concurrent
         -- sign-ups are counted one at a time; a missing value denies
         SELECT config_value INTO max_users_value
