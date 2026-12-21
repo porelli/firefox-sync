@@ -8,6 +8,16 @@ What changed for those who run firefox-sync. A release gets the entries of Unrel
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Security
+
+## v2026.12.21 — 2026-12-21
+
+### Added
+
 - Admin UI: Prometheus `ffs_sync_tokens_refused_total`, the token requests the Sync server refused, as the Activity page counts them. It replaces subtracting `syncstorage_token_creation` from `syncstorage_token_verification` in `ffs_statsd_total`, which missed the requests without a token. See [Prometheus](docs/admin/monitoring.md#prometheus).
 
 ### Changed
