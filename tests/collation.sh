@@ -5,7 +5,7 @@
 # in the one it was made with, and two collations of utf8mb4 in one comparison are an error
 # (1267, Illegal mix of collations). That is the case on a server with a collation-server of its
 # own, a database made with COLLATE or before the server's upgrade, and a users table converted
-# on the server it came from (docs/migrating.md, docs/databases.md#your-own-database-server).
+# on the server it came from (docs/migrating.md, docs/databases.md#server-requirements).
 #
 # Usage: tests/collation.sh [image...]   (default: mariadb:lts mysql:lts; CI: also mysql:8.0, mysql:8)
 # Each image is started as a server with --character-set-server=utf8mb4
