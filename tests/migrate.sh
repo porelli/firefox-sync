@@ -54,6 +54,7 @@
 #                    this runs in: GITHUB_REPOSITORY, else the git remote origin, else
 #                    ghcr.io/porelli/firefox-sync; latest)
 #   INIT_TAG         the tag of the init images under test (default TAG; vm.sh: built from this tree)
+#                    (the new stack of every scenario; the upgrades tag it TAG for compose's pull)
 #   ADMIN_IMAGE      the admin UI (default ffs-admin:test, built from admin/ when missing)
 #   KEEP             1: leave the stacks running
 #   SLOT             tests/slot.sh: 1, 2...: -s<SLOT> after the projects, PORT 28661 + 1000 * SLOT
@@ -188,7 +189,7 @@ dst_prepare() {
       -e "s|^SYNC_IMAGE=.*|SYNC_IMAGE=syncstorage-rs-${backend}|" \
       -e "s|^SYNC_INIT_IMAGE=.*|SYNC_INIT_IMAGE=syncstorage-rs-${backend}-init|" \
       -e "s|^SYNC_IMAGE_TAG=.*|SYNC_IMAGE_TAG=${TAG}|" \
-      -e "s|^SYNC_INIT_IMAGE_TAG=.*|SYNC_INIT_IMAGE_TAG=${TAG}|" \
+      -e "s|^SYNC_INIT_IMAGE_TAG=.*|SYNC_INIT_IMAGE_TAG=${INIT_TAG}|" \
       -e "s|^FXA_SMTP_HOST=.*|FXA_SMTP_HOST=|" \
       -e "/^# COMPOSE_FILE=/d" \
       -e "s|<REPLACE_WITH_SOMETHING_SECURE>|$(rnd)|" \
@@ -226,6 +227,12 @@ dst_sql() {
   esac < /dev/null 2> /dev/null
 }
 wait_init() { timeout 600 docker wait "$(dst ps -a -q tokenserver_db_init)"; }
+# init_log: after a failed check of the init container, its log (why it stopped: the result
+# says only the exit code), without the client's TLS warning of every connection
+init_log() {
+  echo "  the init container's log:"
+  dst logs --no-log-prefix tokenserver_db_init 2>&1 | grep -v 'ssl-verify-server-cert is disabled' | tail -40 | sed 's/^/    /'
+}
 dst_net() { echo "${DST_PROJECT}_default"; }
 
 # "Loading into firefox-sync": the databases only, the dumps (in ${DST}), then the stack
@@ -272,8 +279,8 @@ dst_load() {
       fi ;;
   esac
   guide "docker compose up -d" > "${WORK}/up.log" 2>&1
-  check "$?" 0 "docker compose up -d"
-  check "$(wait_init)" 0 "init container exit code"
+  check "$?" 0 "docker compose up -d" || tail -5 "${WORK}/up.log"
+  check "$(wait_init)" 0 "init container exit code" || init_log
   check "$(state syncstorage_migrate ExitCode)" 0 "migrations of the newer syncstorage-rs"
   cd - > /dev/null || exit 1
 }
@@ -315,7 +322,7 @@ dst_verify() {
   echo "== SYNC_MAX_USERS=3, restart"
   sed -i 's/^SYNC_MAX_USERS=.*/SYNC_MAX_USERS=3/' "${DST}/.env"
   dst up -d > /dev/null 2>&1
-  check "$(wait_init)" 0 "init container exit code (restart)"
+  check "$(wait_init)" 0 "init container exit code (restart)" || init_log
   check "$(hb)" 200 "/__heartbeat__ after the restart"
   client "$(dst_net)" http://syncstorage:8000 "${domain}" new carol ok
   check "$?" 0 "SYNC_MAX_USERS=3: the third account is let in"
@@ -874,7 +881,7 @@ old_stack_up() {
   echo "== old stack: firefox-sync ${PUBLIC_COMMIT:0:7} ($1)"
   dst up -d > "${WORK}/src-up.log" 2>&1
   check "$?" 0 "old stack up" || { tail -20 "${WORK}/src-up.log"; exit 1; }
-  check "$(wait_init)" 0 "its init container"
+  check "$(wait_init)" 0 "its init container" || init_log
   check "$(hb)" 200 "its Sync server answers"
   src_write "${DST_PROJECT}_default" http://syncstorage:8000
   client "${DST_PROJECT}_default" http://syncstorage:8000 "${OLD_DOMAIN}" new carol refused
@@ -943,7 +950,7 @@ scenario_firefox_sync_public() {
     docker compose up -d > /dev/null 2>&1
   fi
   cd - > /dev/null || exit 1
-  check "$(wait_init)" 0 "init container exit code"
+  check "$(wait_init)" 0 "init container exit code" || init_log
   check "$(state syncstorage_migrate ExitCode)" 0 "migrations of the newer syncstorage-rs"
   check "$(docker volume ls -q --filter "label=com.docker.compose.project=${DST_PROJECT}" | grep -E 'tokenserver-db|syncstorage-db|postgres-db' | sort | paste -sd' ')" \
     "$(echo "${volumes_before}" | tr ' ' '\n' | grep -E 'tokenserver-db|syncstorage-db|postgres-db' | paste -sd' ')" "the same volumes"
@@ -1018,7 +1025,7 @@ scenario_watchtower() {
   check "$?" 0 "docker compose pull && docker compose up -d (the files of before)" || tail -20 "${WORK}/up.log"
   cd - > /dev/null || exit 1
   check "$(wait_init) $(image_of tokenserver_db_init | grep -c "$(docker image inspect -f '{{.Id}}' "${REG}/firefox-sync:syncstorage-rs-${backend}-init-latest")")" "0 1" \
-    "the new init container ran with the old setting names, exit code 0"
+    "the new init container ran with the old setting names, exit code 0" || init_log
   check "$(state syncstorage_migrate ExitCode)" 0 "the new migrations"
   check "$(dst logs tokenserver_db_init 2>&1 | grep -c 'Current users: 2$') $(dst_sql "SELECT config_value FROM config WHERE config_key = 'max_users'")" "1 2" \
     "the init container counts the 2 accounts, max users 2 (MAX_USERS of before)"
@@ -1031,7 +1038,7 @@ scenario_watchtower() {
   check "$?" 0 "MAX_USERS=2: a third account is refused"
   sed -i 's/^MAX_USERS=.*/MAX_USERS=3/' "${DST}/.env"
   dst up -d > /dev/null 2>&1
-  check "$(wait_init)" 0 "init container exit code (MAX_USERS=3)"
+  check "$(wait_init)" 0 "init container exit code (MAX_USERS=3)" || init_log
   client "${DST_PROJECT}_default" http://syncstorage:8000 "${OLD_DOMAIN}" new carol ok
   check "$?" 0 "MAX_USERS=3 in the .env of before: the third account is let in"
   sync_log_check

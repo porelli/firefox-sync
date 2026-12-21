@@ -130,6 +130,12 @@ DELIMITER ;
 -- yet: the load is one low until the next recount (minutes), harmless at any real capacity.
 -- The tokenserver takes no lock this could wait for (each statement on its own), so it is not
 -- tried: the next recount corrects it.
+-- The node URL is compared in utf8mb4_general_ci, named: nodes is upstream's table, in the collation
+-- of the server it was created on (utf8mb4_0900_ai_ci on MySQL 8 and later, utf8mb4_general_ci on
+-- MariaDB before 11.2; docs/migrating.md moves it here as it is), node_url in this database's
+-- (utf8mb4_uca1400_ai_ci on MariaDB 11.2 and later). Two such collations in one = are an error
+-- (1267, Illegal mix of collations), even with node_url NULL: the init container stopped there.
+-- Named, it wins over the column's, case-insensitive as before, on MariaDB and MySQL.
 DROP PROCEDURE IF EXISTS ffs_resync_node_load;
 
 DELIMITER //
@@ -141,12 +147,12 @@ BEGIN
     JOIN services s ON s.service = 'sync-1.5' AND n.service = s.id
     LEFT JOIN (SELECT nodeid, COUNT(DISTINCT email) AS real_load FROM users WHERE replaced_at IS NULL GROUP BY nodeid) u ON u.nodeid = n.id
     SET n.available = GREATEST(0, LEAST(n.available + GREATEST(n.current_load - COALESCE(u.real_load, 0), 0), n.capacity - COALESCE(u.real_load, 0)))
-    WHERE (node_url IS NULL OR TRIM(TRAILING '/' FROM n.node) = TRIM(TRAILING '/' FROM node_url)) AND n.downed = 0 AND n.current_load <> COALESCE(u.real_load, 0);
+    WHERE (node_url IS NULL OR TRIM(TRAILING '/' FROM n.node) = TRIM(TRAILING '/' FROM CONVERT(node_url USING utf8mb4)) COLLATE utf8mb4_general_ci) AND n.downed = 0 AND n.current_load <> COALESCE(u.real_load, 0);
     UPDATE nodes n
     JOIN services s ON s.service = 'sync-1.5' AND n.service = s.id
     LEFT JOIN (SELECT nodeid, COUNT(DISTINCT email) AS real_load FROM users WHERE replaced_at IS NULL GROUP BY nodeid) u ON u.nodeid = n.id
     SET n.current_load = COALESCE(u.real_load, 0)
-    WHERE (node_url IS NULL OR TRIM(TRAILING '/' FROM n.node) = TRIM(TRAILING '/' FROM node_url)) AND n.current_load <> COALESCE(u.real_load, 0);
+    WHERE (node_url IS NULL OR TRIM(TRAILING '/' FROM n.node) = TRIM(TRAILING '/' FROM CONVERT(node_url USING utf8mb4)) COLLATE utf8mb4_general_ci) AND n.current_load <> COALESCE(u.real_load, 0);
     COMMIT;
 END //
 DELIMITER ;
