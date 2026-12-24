@@ -39,7 +39,8 @@
 #   name stops it), CLIENT_IMAGE, INIT_SCRIPTS (the init's scripts, default db/mysql/init),
 #   ADMIN_TEST_BIN (a test binary of admin/, go test -c: instead of go test), GO_TEST=0 (no admin
 #   UI calls, when there is no Go: each case says NOT RUN, and so does the end; CI always runs
-#   them), OFFLINE=1 (no pull: the images of this host)
+#   them), OFFLINE=1 (no pull: the images of this host), COLLATION_IMAGES (the images when none
+#   are given)
 set -u
 TESTS=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 CODE=$(dirname "${TESTS}")
@@ -60,6 +61,9 @@ CASES=${CASES:-${ALL_CASES}}
 for c in ${CASES}; do
   [[ " ${ALL_CASES} " == *" ${c} "* ]] || { echo "CASES: no case ${c} (${ALL_CASES})"; exit 2; }
 done
+[ -n "${CASES//[[:space:]]/}" ] || { echo "CASES: no case given (${ALL_CASES})"; exit 2; }
+# (pull's cap on a pull that does not answer)
+[ -n "${OFFLINE:-}" ] || command -v timeout > /dev/null || { echo "no timeout command here (coreutils): needed for the pulls (OFFLINE=1: none)"; exit 2; }
 NOT_RUN=0
 FAILED=0
 LOG=""
@@ -226,9 +230,10 @@ run_case() {
 
 # pull <image>: the newest of its tag (lts moves on: a host that keeps images, the local VM, would
 # test the first one it pulled). A transient error (Docker Hub's 429 Too Many Requests to
-# anonymous pulls, a timeout) is tried again, up to 5 times, 30 s more each time; each pull at
-# most 300 s. Another error (no such tag), or every try failed: the image of this host, when
-# there is one, said; else a failure. OFFLINE=1: no pull, the image of this host
+# anonymous pulls, a timeout) is tried again, up to 3 times, 30 s more each time; each pull at
+# most 240 s, so an image takes at most about 13 minutes. Another error (no such tag), or every
+# try failed: the image of this host, when there is one, said; else a failure. OFFLINE=1: no
+# pull, the image of this host
 pull() {
   local try here="" out
   docker image inspect "$1" > /dev/null 2>&1 && here=1
@@ -236,11 +241,11 @@ pull() {
     [ -n "${here}" ] || { echo "  OFFLINE: no $1 on this host"; return 1; }
     return 0
   fi
-  for try in 1 2 3 4 5; do
-    out=$(timeout 300 docker pull -q "$1" 2>&1 > /dev/null) && return 0
+  for try in 1 2 3; do
+    out=$(timeout 240 docker pull -q "$1" 2>&1 > /dev/null) && return 0
     echo "  pull of $1 failed (try ${try}): $(printf '%s' "${out:-timed out}" | tail -n 1)"
     printf '%s' "${out:-timeout}" | grep -qiE 'toomanyrequests|429|timeout|timed out|TLS handshake|connection reset|i/o timeout' || break
-    [ "${try}" = 5 ] || sleep $((try * 30))
+    [ "${try}" = 3 ] || sleep $((try * 30))
   done
   [ -n "${here}" ] || return 1
   echo "  WARNING: $1 could not be pulled: the one of this host, $(docker image inspect -f '{{.Created}}' "$1" 2> /dev/null | cut -c1-10)"
@@ -282,7 +287,8 @@ run_image() {
   docker rm -f "${NAME}" > /dev/null 2>&1
 }
 
-[ "$#" -gt 0 ] || set -- mariadb:lts mysql:lts
+# shellcheck disable=SC2086 # (one image per word)
+[ "$#" -gt 0 ] || set -- ${COLLATION_IMAGES:-mariadb:lts mysql:lts}
 pull "${CLIENT_IMAGE}" || { echo "FAIL: the client image ${CLIENT_IMAGE} could not be pulled"; exit 1; }
 for image in "$@"; do
   run_image "${image}"

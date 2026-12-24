@@ -27,8 +27,9 @@
 #                           not in all; COLLATION_IMAGES for others: the admin UI's calls with a
 #                           test binary of admin/ built here by this host's go, in a folder of
 #                           FFS_VM_TMP (made if missing; default FFS_VM_DIR), removed after; no go:
-#                           it fails, unless GO_TEST=0 (then NOT RUN); CASES, CLIENT_IMAGE and
-#                           OFFLINE passed on)
+#                           it fails, unless GO_TEST=0 (then NOT RUN, also in the summary); CASES,
+#                           CLIENT_IMAGE and OFFLINE passed on; as a job variable COLLATION_IMAGES
+#                           comma-separated)
 #                           (the chart: tests/helm.sh lint, tests/helm.sh e2e <backend>,
 #                           tests/helm-fxa.sh e2e <db>, not in all; their variables in the job,
 #                           e.g. 'EXTERNAL_DB=1 helm-mysql', 'PART=main helm-fxa-mysql');
@@ -690,6 +691,8 @@ ffs_slot_clean() {
     docker volume ls -q | grep -E "^${p}_" | xargs -r docker volume rm -f > /dev/null 2>&1
     docker network ls -q --filter "label=com.docker.compose.project=${p}" | xargs -r docker network rm > /dev/null 2>&1
   done
+  # the test binary of vm.sh test collation, left by a run stopped before its own rm
+  rm -f "${HOME}/ffs-collation-${slot}.test"
   # the database servers of EXTERNAL_DB=1 (not compose's): <project>-extdb
   for c in $(docker ps -a --format '{{.Names}}' | grep -E -- '-extdb$'); do
     p=${c%-extdb}
@@ -1034,7 +1037,12 @@ run_one() { # job
         fi
         go_env="ADMIN_TEST_BIN=${vm_bin}"
       fi
-      slot_vssh - "${cd} && ${go_env} ${OFFLINE:+OFFLINE=1} ${CASES:+CASES=$(printf '%q' "${CASES}")} ${CLIENT_IMAGE:+CLIENT_IMAGE=$(printf '%q' "${CLIENT_IMAGE}")} tests/collation.sh ${COLLATION_IMAGES:-mariadb:lts mysql:8.0 mysql:lts}; rc=\$?; rm -f ${vm_bin}; exit \$rc"
+      # (COLLATION_IMAGES from the environment or the job's variables, each word quoted; the
+      # binary removed by the command's own trap, also when ffs_run stops it)
+      local images=${COLLATION_IMAGES:-} w words=""
+      [[ " ${vars} " =~ \ COLLATION_IMAGES=([^ ]*) ]] && images=${BASH_REMATCH[1]//,/ }
+      for w in ${images:-mariadb:lts mysql:8.0 mysql:lts}; do words="${words} $(printf '%q' "${w}")"; done
+      slot_vssh - "trap 'rm -f ${vm_bin}' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM HUP; ${cd} && ${go_env} ${OFFLINE:+OFFLINE=1} ${CASES:+CASES=$(printf '%q' "${CASES}")} ${CLIENT_IMAGE:+CLIENT_IMAGE=$(printf '%q' "${CLIENT_IMAGE}")} tests/collation.sh${words}"
       rc=$?
       # (slot_vssh refused before its command: the binary removed here)
       [ "${rc}" = 0 ] || [ "${go_env}" = GO_TEST=0 ] || vssh "rm -f ${vm_bin}" < /dev/null
@@ -1062,13 +1070,26 @@ run_jobs() {
   enter_slot "test $*"
   resolve_upgrade_from
   say "slot ${SLOT_HELD} (~/$(slot_dir)): $* (images: $(images_repo):${TAG:-latest})"
-  # the disk guard before the images pulled and built in the VM (and again before each run)
-  local room=- only_collation=1
+  # the disk guard before the images pulled and built in the VM: the least a job needs (each job
+  # is guarded again with its own need, kind's for the kind ones, in slot_vssh). Refused: the
+  # reason in each job's log and a failed .rc (the summary shows it), the slot left as a
+  # refused job leaves it
+  local only_collation=1 reason
   for j in "$@"; do
-    [ "$(job_identity "${j}")" != kind ] || room=kind
     [ "$(job_suite "${j}")" = collation ] || only_collation=""
   done
-  host_room "${room}" || return 1
+  if ! reason=$(host_room - 2>&1); then
+    printf '%s\n' "${reason}" >&2
+    if [ -n "${logs}" ]; then
+      mkdir -p "${logs}"
+      for j in "$@"; do
+        printf '%s\n' "${reason}" > "${logs}/$(job_name "${j}").log"
+        echo "1 0 ${SLOT_HELD}" > "${logs}/$(job_name "${j}").rc"
+      done
+    fi
+    leave_slot
+    return 1
+  fi
   # (tests/collation.sh uses none of them)
   [ -n "${only_collation}" ] || prepare_images "${podman}" || return 1
   local rc=0
@@ -1103,10 +1124,25 @@ summary() { # logs t0 job...
   local logs=$1 t0=$2 failed=0 j rc secs slot; shift 2
   for j in "$@"; do
     rc=1 secs=0 slot='?'
-    read -r rc secs slot < "${logs}/$(job_name "${j}").rc" 2> /dev/null
+    [ -f "${logs}/$(job_name "${j}").rc" ] && read -r rc secs slot < "${logs}/$(job_name "${j}").rc"
     [[ "${secs}" =~ ^[0-9]+$ ]] || secs=0
-    printf '%-34s %s  %dm%02ds  slot %s  %s\n' "$(job_name "${j}")" "$([ "${rc}" = 0 ] && echo PASS || echo FAIL)" $((secs / 60)) $((secs % 60)) "${slot}" "${logs}/$(job_name "${j}").log"
-    [ "${rc}" = 0 ] || { failed=1; grep -E '^FAIL|^FAILED|^vm.sh: ' "${logs}/$(job_name "${j}").log" | head -10 | sed 's/^/    /'; }
+    local verdict=FAIL
+    if [ "${rc}" = 0 ]; then
+      verdict=PASS
+      # (a part the job did not run: GO_TEST=0 of tests/collation.sh)
+      grep -qs '^NOT RUN:' "${logs}/$(job_name "${j}").log" && verdict="PASS (NOT RUN: see the log)"
+    fi
+    printf '%-34s %s  %dm%02ds  slot %s  %s\n' "$(job_name "${j}")" "${verdict}" $((secs / 60)) $((secs % 60)) "${slot}" "${logs}/$(job_name "${j}").log"
+    [ "${verdict}" = PASS ] || [ "${rc}" != 0 ] || grep -s -m 1 '^NOT RUN:' "${logs}/$(job_name "${j}").log" | sed 's/^/    /'
+    if [ "${rc}" != 0 ]; then
+      failed=1
+      if [ -s "${logs}/$(job_name "${j}").log" ]; then
+        grep -sE '^FAIL|^FAILED|^vm.sh: ' "${logs}/$(job_name "${j}").log" | head -10 | sed 's/^/    /'
+      else
+        # (no log: the job's slot did not start, the reason in its slot's log)
+        echo "    no log: see the slot's log in ${logs} (vm-*.log)"
+      fi
+    fi
   done
   local all=$(( $(date +%s) - t0 ))
   echo "total: $((all / 60))m$(printf '%02d' $((all % 60)))s, $([ ${failed} = 0 ] && echo 'all passed' || echo 'some FAILED')"
@@ -1119,7 +1155,7 @@ new_logs() {
 }
 
 run_test() {
-  [ $# -ge 1 ] || { echo "vm.sh test <e2e-mysql|e2e-postgres|e2e-fxa|podman|fxa-upgrade|helm-lint|helm-<backend>|helm-fxa-<db>|all|affected> ..."; return 2; }
+  [ $# -ge 1 ] || { echo "vm.sh test <e2e-mysql|e2e-postgres|e2e-fxa|podman|fxa-upgrade|helm-lint|helm-<backend>|helm-fxa-<db>|collation|all|affected> ..."; return 2; }
   case "$1" in
     affected) shift; run_affected "$@"; return ;;
     all) shift; set -- "${SUITES_ALL[@]}" "$@" ;;
