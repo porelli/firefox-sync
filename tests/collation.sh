@@ -29,12 +29,17 @@
 #     with SYNC_ALLOWED_ACCOUNTS=<one uid> and SYNC_MAX_USERS=10;
 #   - an account not on the list signing up: refused (1644) and recorded as pending; the listed
 #     one: in; its keys changed (a second row): in;
+#   - db_init.sh again (the next start: the tables there, the routines made again, the DELETE of
+#     the listed accounts' refusals with refusals there), and another account not on the list
+#     refused, a keys change in;
 #   - ffs_resync_node_load with the node's URL in another case and with a trailing /;
 #   - the admin UI's calls (admin/collation_test.go): the allowlist's list (whether an account
 #     syncs), the refusals, Approve, Reject, Remove, mark-reported, the node's load.
-# Environment: SLOT (tests/slot.sh: the names), CASES (some of the cases above), CLIENT_IMAGE, INIT_SCRIPTS (the init's scripts,
-#   default db/mysql/init), ADMIN_TEST_BIN (a test binary of admin/, go test -c: instead of go
-#   test), GO_TEST=0 (no admin UI calls: when there is no Go; CI always runs them)
+# Environment: SLOT (tests/slot.sh: the names), CASES (some of the cases above, by name; another
+#   name stops it), CLIENT_IMAGE, INIT_SCRIPTS (the init's scripts, default db/mysql/init),
+#   ADMIN_TEST_BIN (a test binary of admin/, go test -c: instead of go test), GO_TEST=0 (no admin
+#   UI calls, when there is no Go: each case says NOT RUN, and so does the end; CI always runs
+#   them), OFFLINE=1 (no pull: the images of this host)
 set -u
 TESTS=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 CODE=$(dirname "${TESTS}")
@@ -48,6 +53,14 @@ DOMAIN=https://sync.example
 NODE_AS_GIVEN=HTTPS://Sync.Example/
 LISTED=0123456789abcdef0123456789abcdef
 REFUSED=fedcba9876543210fedcba9876543210
+# another account not on the list, at the second start
+REFUSED2=aaaabbbbccccddddeeeeffff00001111
+ALL_CASES="server moved upstream before converted mixed"
+CASES=${CASES:-${ALL_CASES}}
+for c in ${CASES}; do
+  [[ " ${ALL_CASES} " == *" ${c} "* ]] || { echo "CASES: no case ${c} (${ALL_CASES})"; exit 2; }
+done
+NOT_RUN=0
 FAILED=0
 LOG=""
 cleanup() { docker rm -f "${NAME}" > /dev/null 2>&1; rm -f "${LOG}"; }
@@ -104,6 +117,16 @@ refused_of_before() {
     id BIGINT NOT NULL AUTO_INCREMENT UNIQUE) DEFAULT CHARSET=utf8mb4 COLLATE=$1;"
 }
 
+# init_container <database>: the init container, as the stack runs it (your own server:
+# SYNC_DB_CONTAINERS=0); its output in LOG
+init_container() {
+  docker run --rm --network "container:${NAME}" -v "${INIT_SCRIPTS}:/scripts:ro" \
+    -e DOMAIN="${DOMAIN}" -e MAX_USERS=10 -e SYNC_ALLOWED_ACCOUNTS="${LISTED}" -e SYNC_DB_CONTAINERS=0 \
+    -e MARIADB_SERVER=127.0.0.1 -e MARIADB_SERVER_PORT=3306 -e MARIADB_USER=root -e MARIADB_PASSWORD="${ROOT_PW}" \
+    -e MARIADB_DATABASE="$1" -e MARIADB_TLS_VERIFY=false -e ADMIN_DB_SYNC_USER= \
+    --entrypoint bash "${CLIENT_IMAGE}" /scripts/db_init.sh > "${LOG}" 2>&1
+}
+
 # signup <database> <uid> <client_state>: the tokenserver's INSERT of an account's row
 signup() {
   sql "$1" <<< "INSERT INTO users (service, email, generation, client_state, created_at, nodeid, keys_changed_at)
@@ -138,12 +161,7 @@ run_case() {
   echo "  collations: database $(value "${db}" "SELECT @@collation_database;"), users.email $(value "${db}" \
     "SELECT COALESCE(collation_name, '') FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'email';")"
 
-  # the init container, as the stack runs it (your own server: SYNC_DB_CONTAINERS=0)
-  docker run --rm --network "container:${NAME}" -v "${INIT_SCRIPTS}:/scripts:ro" \
-    -e DOMAIN="${DOMAIN}" -e MAX_USERS=10 -e SYNC_ALLOWED_ACCOUNTS="${LISTED}" -e SYNC_DB_CONTAINERS=0 \
-    -e MARIADB_SERVER=127.0.0.1 -e MARIADB_SERVER_PORT=3306 -e MARIADB_USER=root -e MARIADB_PASSWORD="${ROOT_PW}" \
-    -e MARIADB_DATABASE="${db}" -e MARIADB_TLS_VERIFY=false -e ADMIN_DB_SYNC_USER= \
-    --entrypoint bash "${CLIENT_IMAGE}" /scripts/db_init.sh > "${LOG}" 2>&1
+  init_container "${db}"
   check "$?" 0 "${what}: the init container"
   echo "  the allowlist's tables: $(value "${db}" "SELECT GROUP_CONCAT(CONCAT(table_name, ' ', table_collation) ORDER BY table_name SEPARATOR ', ')
     FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE 'sync\\_%';")"
@@ -167,6 +185,19 @@ run_case() {
   check "$?" 0 "${what}: its keys change (a second row)"
   check "$(value "${db}" "SELECT COUNT(*) FROM users;")" 2 "${what}: users has its two rows"
 
+  # the next start: the tables there, the routines made again; the DELETE of the refusals of
+  # the listed accounts runs with refusals there (mixed: the listed one's again)
+  [ "${case}" != mixed ] || sql "${db}" <<< "INSERT INTO sync_refused_accounts (uid, first_at, last_at) VALUES ('${LISTED}', 1700000000000, 1700000000000);"
+  init_container "${db}"
+  check "$?" 0 "${what}: the init container, a second start"
+  check "$(value "${db}" "SELECT COUNT(*) FROM sync_refused_accounts WHERE uid = '${REFUSED}';")" 1 "${what}: a second start keeps the pending refusal"
+  check "$(value "${db}" "SELECT COUNT(*) FROM sync_refused_accounts WHERE uid = '${LISTED}';")" 0 "${what}: and no refusal of the listed account"
+  signup "${db}" "${REFUSED2}" aaaa
+  check "$(grep -c '^ERROR 1644 .*Account not on the allowlist' "${LOG}")" 1 "${what}: after it, another account not on the list is refused"
+  sql "${db}" <<< "UPDATE users SET replaced_at = 1700000000002 WHERE email = '${LISTED}@api.accounts.example' AND replaced_at IS NULL;"
+  signup "${db}" "${LISTED}" cccc
+  check "$?" 0 "${what}: and a keys change goes in"
+
   # the load counted too high (refused tries), then counted again for the node as given
   sql "${db}" <<< "UPDATE nodes SET current_load = 7, available = 50; CALL ffs_resync_node_load('${NODE_AS_GIVEN}');"
   check "$?" 0 "${what}: ffs_resync_node_load('${NODE_AS_GIVEN}')"
@@ -187,19 +218,29 @@ run_case() {
     # (a test renamed, or a binary of another checkout: "no tests to run" exits 0 too)
     [ "${status}" != 0 ] || grep -q -- '--- PASS: TestSyncDBCollations' "${LOG}" || status=not-run
     check "${status}" 0 "${what}: the admin UI's allowlist and node load (admin/collation_test.go)"
+  else
+    echo "NOT RUN: ${what}: the admin UI's allowlist and node load (GO_TEST=0)"
+    NOT_RUN=1
   fi
 }
 
 # pull <image>: the newest of its tag (lts moves on: a host that keeps images, the local VM, would
-# test the first one it pulled), with retries: Docker Hub answers 429 (Too Many Requests) to
-# anonymous pulls at times, which passes within minutes. Every try failed: the image of this
-# host, when there is one, said; else a failure
+# test the first one it pulled). A transient error (Docker Hub's 429 Too Many Requests to
+# anonymous pulls, a timeout) is tried again, up to 5 times, 30 s more each time; each pull at
+# most 300 s. Another error (no such tag), or every try failed: the image of this host, when
+# there is one, said; else a failure. OFFLINE=1: no pull, the image of this host
 pull() {
-  local try tries=5 here=""
-  docker image inspect "$1" > /dev/null 2>&1 && here=1 tries=2
-  for try in $(seq 1 "${tries}"); do
-    docker pull -q "$1" > /dev/null && return 0
-    [ "${try}" = "${tries}" ] || { echo "  pull of $1 failed (try ${try}), again in $((try * 30)) s"; sleep $((try * 30)); }
+  local try here="" out
+  docker image inspect "$1" > /dev/null 2>&1 && here=1
+  if [ -n "${OFFLINE:-}" ]; then
+    [ -n "${here}" ] || { echo "  OFFLINE: no $1 on this host"; return 1; }
+    return 0
+  fi
+  for try in 1 2 3 4 5; do
+    out=$(timeout 300 docker pull -q "$1" 2>&1 > /dev/null) && return 0
+    echo "  pull of $1 failed (try ${try}): $(printf '%s' "${out:-timed out}" | tail -n 1)"
+    printf '%s' "${out:-timeout}" | grep -qiE 'toomanyrequests|429|timeout|timed out|TLS handshake|connection reset|i/o timeout' || break
+    [ "${try}" = 5 ] || sleep $((try * 30))
   done
   [ -n "${here}" ] || return 1
   echo "  WARNING: $1 could not be pulled: the one of this host, $(docker image inspect -f '{{.Created}}' "$1" 2> /dev/null | cut -c1-10)"
@@ -207,12 +248,14 @@ pull() {
 
 # run_image <image>
 run_image() {
-  local image=$1 c ready=""
+  local image=$1 c ready="" status
   case "${image}" in *mysql*) CLI=mysql ;; *) CLI=mariadb ;; esac
   ROOT_PW=$(rnd)
   echo "== ${image}"
   pull "${image}"
-  check "$?" 0 "${image}: the image is here"
+  status=$?
+  check "${status}" 0 "${image}: the image is here"
+  [ "${status}" = 0 ] || return
   docker rm -f "${NAME}" > /dev/null 2>&1
   # (no binary logging, as the stack's MySQL: with it and enforce_gtid_consistency, MySQL 9's
   # default, the refusals are kept in InnoDB, not listed; in MyISAM with myisam_recover_options)
@@ -220,7 +263,9 @@ run_image() {
     -e MARIADB_ROOT_PASSWORD="${ROOT_PW}" -e MYSQL_ROOT_PASSWORD="${ROOT_PW}" "${image}" \
     --character-set-server=utf8mb4 --collation-server=utf8mb4_general_ci --skip-log-bin \
     --myisam-recover-options=BACKUP,FORCE > "${LOG}" 2>&1
-  check "$?" 0 "${image}: the server starts"
+  status=$?
+  check "${status}" 0 "${image}: the server starts"
+  [ "${status}" = 0 ] || return
   # over TCP: while the images initialize, a temporary server listens on the socket only
   for _ in $(seq 1 90); do
     sql <<< "SELECT 1;" && { ready=1; break; }
@@ -231,7 +276,7 @@ run_image() {
   PORT=$(docker port "${NAME}" 3306/tcp | head -n 1)
   PORT=${PORT##*:}
   echo "  $(value "" "SELECT CONCAT(VERSION(), ', collation_server ', @@collation_server);")"
-  for c in ${CASES:-server moved upstream before converted mixed}; do
+  for c in ${CASES}; do
     run_case "${image}" "${c}"
   done
   docker rm -f "${NAME}" > /dev/null 2>&1
@@ -242,5 +287,11 @@ pull "${CLIENT_IMAGE}" || { echo "FAIL: the client image ${CLIENT_IMAGE} could n
 for image in "$@"; do
   run_image "${image}"
 done
-if [ "${FAILED}" = 0 ]; then echo "All collation checks passed"; else echo "Some collation checks FAILED"; fi
+if [ "${FAILED}" != 0 ]; then
+  echo "Some collation checks FAILED"
+elif [ "${NOT_RUN}" != 0 ]; then
+  echo "All collation checks passed, but the admin UI's calls were NOT RUN (GO_TEST=0)"
+else
+  echo "All collation checks passed"
+fi
 exit "${FAILED}"

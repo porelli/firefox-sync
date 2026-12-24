@@ -25,8 +25,10 @@
 #                           | helm-lint | helm-<mariadb|mysql|postgres> | helm-fxa-<mysql|mariadb>
 #                           | collation (tests/collation.sh on mariadb:lts, mysql:8.0 and mysql:lts,
 #                           not in all; COLLATION_IMAGES for others: the admin UI's calls with a
-#                           test binary of admin/ built here when this host has go, its build cache
-#                           in FFS_VM_TMP (default FFS_VM_DIR), else left out)
+#                           test binary of admin/ built here by this host's go, in a folder of
+#                           FFS_VM_TMP (made if missing; default FFS_VM_DIR), removed after; no go:
+#                           it fails, unless GO_TEST=0 (then NOT RUN); CASES, CLIENT_IMAGE and
+#                           OFFLINE passed on)
 #                           (the chart: tests/helm.sh lint, tests/helm.sh e2e <backend>,
 #                           tests/helm-fxa.sh e2e <db>, not in all; their variables in the job,
 #                           e.g. 'EXTERNAL_DB=1 helm-mysql', 'PART=main helm-fxa-mysql');
@@ -1003,25 +1005,40 @@ run_one() { # job
     helm-fxa-mysql|helm-fxa-mariadb) slot_vssh kind "${cd} && $(parity_export)tests/helm-fxa.sh e2e ${suite#helm-fxa-}" ;;
     collation)
       # (the VM has no Go: admin/collation_test.go as a test binary of this host's go, for the
-      # VM's architecture, which is the host's; a throwaway build cache in FFS_VM_TMP, default
-      # next to the VM's disk, on the filesystem the guard watches; only once the guard lets the
-      # run start)
-      local bin="" go_env="GO_TEST=0" cache arch
+      # VM's architecture, which is the host's, built only once the guard lets the run start, in
+      # a folder of FFS_VM_TMP (made if missing; default the VM's folder, on the filesystem the
+      # guard watches) with a throwaway build cache, removed on every exit, an interrupted one
+      # too. A build or copy that fails fails the suite; no go on this host: the suite fails,
+      # unless GO_TEST=0 is given, and tests/collation.sh then says NOT RUN)
+      local go_env="GO_TEST=0" tmp_dir work="" vm_bin="\$HOME/ffs-collation-${SLOT_HELD}.test" rc
       host_room - || return 1
-      if command -v go > /dev/null 2>&1; then
-        case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; *) arch=amd64 ;; esac
-        cache=$(mktemp -d "${FFS_VM_TMP:-${VM_DIR}}/collation-gocache.XXXXXX") bin=$(mktemp "${FFS_VM_TMP:-${VM_DIR}}/collation-admin.XXXXXX")
-        if (cd "${REPO}/admin" && GOCACHE=${cache} CGO_ENABLED=0 GOOS=linux GOARCH=${arch} go test -c -o "${bin}" .) &&
-           vssh "cat > ~/ffs-collation-${SLOT_HELD}.test && chmod +x ~/ffs-collation-${SLOT_HELD}.test" < "${bin}"; then
-          go_env="ADMIN_TEST_BIN=\$HOME/ffs-collation-${SLOT_HELD}.test"
-        else
-          say "the admin UI's test binary could not be built or copied: its calls left out (GO_TEST=0)"
-        fi
-        rm -rf "${cache}" "${bin}"
+      if [ "${GO_TEST:-}" = 0 ] || [[ " ${vars} " == *" GO_TEST=0 "* ]]; then
+        say "GO_TEST=0: the admin UI's calls of tests/collation.sh not run"
+      elif ! command -v go > /dev/null 2>&1; then
+        say "no go on this host for the admin UI's test binary of tests/collation.sh: not run (GO_TEST=0 to run the rest)"
+        return 1
       else
-        say "no go on this host: the admin UI's calls of tests/collation.sh left out (GO_TEST=0)"
+        tmp_dir=${FFS_VM_TMP:-${VM_DIR}}
+        mkdir -p "${tmp_dir}" && tmp_dir=$(cd "${tmp_dir}" && pwd) && work=$(mktemp -d "${tmp_dir}/collation.XXXXXX") ||
+          { say "FFS_VM_TMP ${tmp_dir}: no temporary folder there"; return 1; }
+        # (in a subshell of its own traps: a run in the background, test with several suites,
+        # has none of on_exit's)
+        if ! ( trap 'rm -rf "${work}"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM HUP
+               local arch
+               case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; *) arch=amd64 ;; esac
+               (cd "${REPO}/admin" && GOCACHE="${work}/gocache" CGO_ENABLED=0 GOOS=linux GOARCH=${arch} go test -c -o "${work}/admin.test" .) &&
+                 vssh "cat > ${vm_bin} && chmod +x ${vm_bin}" < "${work}/admin.test" ); then
+          vssh "rm -f ${vm_bin}" < /dev/null
+          say "the admin UI's test binary of tests/collation.sh could not be built or copied: the suite fails"
+          return 1
+        fi
+        go_env="ADMIN_TEST_BIN=${vm_bin}"
       fi
-      slot_vssh - "${cd} && ${go_env} tests/collation.sh ${COLLATION_IMAGES:-mariadb:lts mysql:8.0 mysql:lts}; rc=\$?; rm -f ~/ffs-collation-${SLOT_HELD}.test; exit \$rc" ;;
+      slot_vssh - "${cd} && ${go_env} ${OFFLINE:+OFFLINE=1} ${CASES:+CASES=$(printf '%q' "${CASES}")} ${CLIENT_IMAGE:+CLIENT_IMAGE=$(printf '%q' "${CLIENT_IMAGE}")} tests/collation.sh ${COLLATION_IMAGES:-mariadb:lts mysql:8.0 mysql:lts}; rc=\$?; rm -f ${vm_bin}; exit \$rc"
+      rc=$?
+      # (slot_vssh refused before its command: the binary removed here)
+      [ "${rc}" = 0 ] || [ "${go_env}" = GO_TEST=0 ] || vssh "rm -f ${vm_bin}" < /dev/null
+      return "${rc}" ;;
     *) echo "unknown test ${suite}"; return 2 ;;
   esac
 }
@@ -1045,7 +1062,15 @@ run_jobs() {
   enter_slot "test $*"
   resolve_upgrade_from
   say "slot ${SLOT_HELD} (~/$(slot_dir)): $* (images: $(images_repo):${TAG:-latest})"
-  prepare_images "${podman}" || return 1
+  # the disk guard before the images pulled and built in the VM (and again before each run)
+  local room=- only_collation=1
+  for j in "$@"; do
+    [ "$(job_identity "${j}")" != kind ] || room=kind
+    [ "$(job_suite "${j}")" = collation ] || only_collation=""
+  done
+  host_room "${room}" || return 1
+  # (tests/collation.sh uses none of them)
+  [ -n "${only_collation}" ] || prepare_images "${podman}" || return 1
   local rc=0
   if [ $# = 1 ] && [ -z "${logs}" ]; then
     run_one "$1"; rc=$?
@@ -1132,7 +1157,7 @@ affected_jobs() { # files...
       admin/*)
         add e2e-mysql e2e-postgres e2e-fxa
         # the queries tests/collation.sh runs (admin/collation_test.go)
-        case "${f}" in admin/allowlist.go|admin/nodeload.go|admin/sync.go|admin/collation_test.go) add collation ;; esac
+        case "${f}" in admin/allowlist.go|admin/nodeload.go|admin/sync.go|admin/collation_test.go|admin/go.mod|admin/go.sum) add collation ;; esac
         # the admin UI's Quadlet side (its deployment mode, the units it reads)
         if [[ "${f}" == *[Qq]uadlet* ]] || git -C "${REPO}" diff "${BASE_REF}" -- "${f}" 2> /dev/null | grep -qi quadlet; then add podman; fi
         # and its Kubernetes side (ADMIN_DEPLOYMENT=kubernetes, the helm commands)
