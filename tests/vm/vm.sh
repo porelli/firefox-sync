@@ -23,6 +23,9 @@
 #   vm.sh test <what>...    run tests in a slot: e2e-mysql | e2e-postgres | e2e-fxa | podman | all
 #                           | fxa-upgrade (not in all; FXA_FROM=<older accounts image:tag>)
 #                           | helm-lint | helm-<mariadb|mysql|postgres> | helm-fxa-<mysql|mariadb>
+#                           | collation (tests/collation.sh on mariadb:lts, mysql:8.0 and mysql:lts,
+#                           not in all; COLLATION_IMAGES for others: the admin UI's calls with a
+#                           test binary of admin/ built here when this host has go, else left out)
 #                           (the chart: tests/helm.sh lint, tests/helm.sh e2e <backend>,
 #                           tests/helm-fxa.sh e2e <db>, not in all; their variables in the job,
 #                           e.g. 'EXTERNAL_DB=1 helm-mysql', 'PART=main helm-fxa-mysql');
@@ -991,12 +994,30 @@ run_one() { # job
     helm-lint)    slot_vssh - "${cd} && $(parity_export)tests/helm.sh lint" ;;
     helm-mariadb|helm-mysql|helm-postgres) slot_vssh kind "${cd} && $(parity_export)tests/helm.sh e2e ${suite#helm-}" ;;
     helm-fxa-mysql|helm-fxa-mariadb) slot_vssh kind "${cd} && $(parity_export)tests/helm-fxa.sh e2e ${suite#helm-fxa-}" ;;
+    collation)
+      # (the VM has no Go: admin/collation_test.go as a test binary of this host's go, for the
+      # VM's architecture, which is the host's; a throwaway build cache)
+      local bin="" go_env="GO_TEST=0" cache arch
+      if command -v go > /dev/null 2>&1; then
+        case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; *) arch=amd64 ;; esac
+        cache=$(mktemp -d) bin=$(mktemp)
+        if (cd "${REPO}/admin" && GOCACHE=${cache} CGO_ENABLED=0 GOOS=linux GOARCH=${arch} go test -c -o "${bin}" .) &&
+           vssh "cat > ~/ffs-collation-${SLOT_HELD}.test && chmod +x ~/ffs-collation-${SLOT_HELD}.test" < "${bin}"; then
+          go_env="ADMIN_TEST_BIN=\$HOME/ffs-collation-${SLOT_HELD}.test"
+        else
+          say "the admin UI's test binary could not be built or copied: its calls left out (GO_TEST=0)"
+        fi
+        rm -rf "${cache}" "${bin}"
+      else
+        say "no go on this host: the admin UI's calls of tests/collation.sh left out (GO_TEST=0)"
+      fi
+      slot_vssh - "${cd} && ${go_env} tests/collation.sh ${COLLATION_IMAGES:-mariadb:lts mysql:8.0 mysql:lts}; rc=\$?; rm -f ~/ffs-collation-${SLOT_HELD}.test; exit \$rc" ;;
     *) echo "unknown test ${suite}"; return 2 ;;
   esac
 }
 known_suite() {
   case "$1" in
-    e2e-mysql|e2e-postgres|e2e-fxa|fxa-upgrade|podman|helm-lint|helm-mariadb|helm-mysql|helm-postgres|helm-fxa-mysql|helm-fxa-mariadb) return 0 ;;
+    e2e-mysql|e2e-postgres|e2e-fxa|fxa-upgrade|podman|helm-lint|helm-mariadb|helm-mysql|helm-postgres|helm-fxa-mysql|helm-fxa-mariadb|collation) return 0 ;;
   esac
   return 1
 }
@@ -1100,6 +1121,8 @@ affected_jobs() { # files...
       *.md|docs/*|LICENSE|.gitignore) ;;
       admin/*)
         add e2e-mysql e2e-postgres e2e-fxa
+        # the queries tests/collation.sh runs (admin/collation_test.go)
+        case "${f}" in admin/allowlist.go|admin/nodeload.go|admin/sync.go|admin/collation_test.go) add collation ;; esac
         # the admin UI's Quadlet side (its deployment mode, the units it reads)
         if [[ "${f}" == *[Qq]uadlet* ]] || git -C "${REPO}" diff "${BASE_REF}" -- "${f}" 2> /dev/null | grep -qi quadlet; then add podman; fi
         # and its Kubernetes side (ADMIN_DEPLOYMENT=kubernetes, the helm commands)
@@ -1107,7 +1130,7 @@ affected_jobs() { # files...
           add helm-mysql
         fi ;;
       db/postgres/*) add e2e-postgres "EXTERNAL_DB=1 e2e-postgres" "SYNC_DB=postgres podman" ;;
-      db/mysql/*) add e2e-mysql "SYNC_DB=mysql e2e-mysql" podman ;;
+      db/mysql/*) add e2e-mysql "SYNC_DB=mysql e2e-mysql" podman collation ;;
       config/quadlet/sync-postgres/*) add "SYNC_DB=postgres podman" ;;
       config/quadlet/*|docker-compose.podman.yml|compose/podman.yml) add podman ;;
       tests/healthy.sh) add "${SUITES_ALL[@]}" ;;
@@ -1124,6 +1147,7 @@ affected_jobs() { # files...
       tests/e2e-fxa.sh|tests/docker-compose.fxa-test.yml|tests/compose/fxa.yml|tests/Caddyfile.fxa|tests/mock_idp.mjs|tests/fxa-auth-sso-dev.json) add e2e-fxa ;;
       tests/docker-compose.admin-build.yml|tests/compose/admin-build.yml) add e2e-mysql e2e-postgres e2e-fxa ;;
       tests/podman.sh) add podman ;;
+      tests/collation.sh) add collation ;;
       # the questions of the setup: the suites that run it (tests/setup_output.sh needs no VM: CI's docs.yml)
       setup/questions.sh|setup/setup.sh) add e2e-fxa podman ;;
       tests/setup_output.sh|tests/setup_tty.py) ;;

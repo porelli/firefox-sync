@@ -17,6 +17,13 @@
 #             them (users utf8mb3)
 #   before    as upstream, with the allowlist's tables of before in utf8mb4_unicode_ci: kept as
 #             they are
+#   converted the allowlist's tables of before (utf8mb4_unicode_ci) and users converted to
+#             utf8mb4_general_ci: an install from before that moved a converted users table in,
+#             where only the admin UI's named LIKE avoids the 1267 (the new tables' utf8mb4_bin
+#             would resolve it alone)
+#   mixed     sync_allowed_accounts of before in utf8mb4_unicode_ci, sync_refused_accounts in
+#             utf8mb4_general_ci (made on different starts), a refusal of the listed account:
+#             db_init.sh's DELETE of the refusals of listed accounts compares the two, named
 # with upstream's schema (tokenserver-db/migrations of syncstorage-rs) and a node. In each:
 #   - db_init.sh of this checkout, in CLIENT_IMAGE (default mariadb:lts, the init image's base),
 #     with SYNC_ALLOWED_ACCOUNTS=<one uid> and SYNC_MAX_USERS=10;
@@ -25,7 +32,7 @@
 #   - ffs_resync_node_load with the node's URL in another case and with a trailing /;
 #   - the admin UI's calls (admin/collation_test.go): the allowlist's list (whether an account
 #     syncs), the refusals, Approve, Reject, Remove, mark-reported, the node's load.
-# Environment: SLOT (tests/slot.sh: the names), CLIENT_IMAGE, INIT_SCRIPTS (the init's scripts,
+# Environment: SLOT (tests/slot.sh: the names), CASES (some of the cases above), CLIENT_IMAGE, INIT_SCRIPTS (the init's scripts,
 #   default db/mysql/init), ADMIN_TEST_BIN (a test binary of admin/, go test -c: instead of go
 #   test), GO_TEST=0 (no admin UI calls: when there is no Go; CI always runs them)
 set -u
@@ -85,6 +92,18 @@ SQL
     SELECT id, '${DOMAIN}', 100, 0, 100, 0, 0 FROM services WHERE service = 'sync-1.5';"
 }
 
+# allowed_of_before, refused_of_before <collation>: the allowlist's tables as a release of before
+# made them, in the server's default collation for utf8mb4 of then
+allowed_of_before() {
+  echo "CREATE TABLE sync_allowed_accounts (uid VARCHAR(32) PRIMARY KEY, note VARCHAR(255) NOT NULL DEFAULT '',
+    added_at BIGINT NOT NULL, added_by VARCHAR(255) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=$1;"
+}
+refused_of_before() {
+  echo "CREATE TABLE sync_refused_accounts (uid VARCHAR(64) PRIMARY KEY, first_at BIGINT NOT NULL, last_at BIGINT NOT NULL,
+    attempts INT NOT NULL DEFAULT 1, rejected_at BIGINT NULL, rejected_by VARCHAR(255) NULL, reported_at BIGINT NULL,
+    id BIGINT NOT NULL AUTO_INCREMENT UNIQUE) DEFAULT CHARSET=utf8mb4 COLLATE=$1;"
+}
+
 # signup <database> <uid> <client_state>: the tokenserver's INSERT of an account's row
 signup() {
   sql "$1" <<< "INSERT INTO users (service, email, generation, client_state, created_at, nodeid, keys_changed_at)
@@ -108,12 +127,11 @@ run_case() {
       server) echo "ALTER TABLE users CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;" ;;
       moved) echo "ALTER TABLE users CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;"
         echo "ALTER TABLE nodes CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;" ;;
-      before)
-        echo "CREATE TABLE sync_allowed_accounts (uid VARCHAR(32) PRIMARY KEY, note VARCHAR(255) NOT NULL DEFAULT '',
-          added_at BIGINT NOT NULL, added_by VARCHAR(255) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
-        echo "CREATE TABLE sync_refused_accounts (uid VARCHAR(64) PRIMARY KEY, first_at BIGINT NOT NULL, last_at BIGINT NOT NULL,
-          attempts INT NOT NULL DEFAULT 1, rejected_at BIGINT NULL, rejected_by VARCHAR(255) NULL, reported_at BIGINT NULL,
-          id BIGINT NOT NULL AUTO_INCREMENT UNIQUE) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;" ;;
+      before) allowed_of_before utf8mb4_unicode_ci; refused_of_before utf8mb4_unicode_ci ;;
+      converted) echo "ALTER TABLE users CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;"
+        allowed_of_before utf8mb4_unicode_ci; refused_of_before utf8mb4_unicode_ci ;;
+      mixed) allowed_of_before utf8mb4_unicode_ci; refused_of_before utf8mb4_general_ci
+        echo "INSERT INTO sync_refused_accounts (uid, first_at, last_at) VALUES ('${LISTED}', 1700000000000, 1700000000000);" ;;
     esac
   } | sql
   check "$?" 0 "${what}: upstream's tables"
@@ -129,11 +147,15 @@ run_case() {
   check "$?" 0 "${what}: the init container"
   echo "  the allowlist's tables: $(value "${db}" "SELECT GROUP_CONCAT(CONCAT(table_name, ' ', table_collation) ORDER BY table_name SEPARATOR ', ')
     FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE 'sync\\_%';")"
-  if [ "${case}" = before ]; then
-    check "$(value "${db}" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()
-      AND table_name IN ('sync_allowed_accounts', 'sync_refused_accounts') AND table_collation = 'utf8mb4_unicode_ci';")" 2 \
-      "${what}: the allowlist's tables of before keep their collation"
-  fi
+  case "${case}" in
+    before | converted)
+      check "$(value "${db}" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()
+        AND table_name IN ('sync_allowed_accounts', 'sync_refused_accounts') AND table_collation = 'utf8mb4_unicode_ci';")" 2 \
+        "${what}: the allowlist's tables of before keep their collation" ;;
+    mixed)
+      check "$(value "${db}" "SELECT COUNT(*) FROM sync_refused_accounts WHERE uid = '${LISTED}';")" 0 \
+        "${what}: the refusal of the listed account deleted (sync_refused_accounts against sync_allowed_accounts)" ;;
+  esac
 
   signup "${db}" "${REFUSED}" aaaa
   check "$(grep -c '^ERROR 1644 .*Account not on the allowlist' "${LOG}")" 1 "${what}: an account not on the list is refused"
@@ -166,12 +188,26 @@ run_case() {
   fi
 }
 
+# pull <image>: when it is not here yet, with retries: Docker Hub answers 429 (Too Many Requests)
+# to the runners' anonymous pulls at times, which passes within minutes
+pull() {
+  local try
+  docker image inspect "$1" > /dev/null 2>&1 && return 0
+  for try in 1 2 3 4 5; do
+    docker pull -q "$1" > /dev/null && return 0
+    [ "${try}" = 5 ] || { echo "  pull of $1 failed (try ${try}), again in $((try * 30)) s"; sleep $((try * 30)); }
+  done
+  return 1
+}
+
 # run_image <image>
 run_image() {
   local image=$1 c ready=""
   case "${image}" in *mysql*) CLI=mysql ;; *) CLI=mariadb ;; esac
   ROOT_PW=$(rnd)
   echo "== ${image}"
+  pull "${image}"
+  check "$?" 0 "${image}: the image is here"
   docker rm -f "${NAME}" > /dev/null 2>&1
   # (no binary logging, as the stack's MySQL: with it and enforce_gtid_consistency, MySQL 9's
   # default, the refusals are kept in InnoDB, not listed; in MyISAM with myisam_recover_options)
@@ -190,13 +226,14 @@ run_image() {
   PORT=$(docker port "${NAME}" 3306/tcp | head -n 1)
   PORT=${PORT##*:}
   echo "  $(value "" "SELECT CONCAT(VERSION(), ', collation_server ', @@collation_server);")"
-  for c in server moved upstream before; do
+  for c in ${CASES:-server moved upstream before converted mixed}; do
     run_case "${image}" "${c}"
   done
   docker rm -f "${NAME}" > /dev/null 2>&1
 }
 
 [ "$#" -gt 0 ] || set -- mariadb:lts mysql:lts
+pull "${CLIENT_IMAGE}" || { echo "FAIL: the client image ${CLIENT_IMAGE} could not be pulled"; exit 1; }
 for image in "$@"; do
   run_image "${image}"
 done
