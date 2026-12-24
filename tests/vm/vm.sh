@@ -25,7 +25,8 @@
 #                           | helm-lint | helm-<mariadb|mysql|postgres> | helm-fxa-<mysql|mariadb>
 #                           | collation (tests/collation.sh on mariadb:lts, mysql:8.0 and mysql:lts,
 #                           not in all; COLLATION_IMAGES for others: the admin UI's calls with a
-#                           test binary of admin/ built here when this host has go, else left out)
+#                           test binary of admin/ built here when this host has go, its build cache
+#                           in FFS_VM_TMP (default FFS_VM_DIR), else left out)
 #                           (the chart: tests/helm.sh lint, tests/helm.sh e2e <backend>,
 #                           tests/helm-fxa.sh e2e <db>, not in all; their variables in the job,
 #                           e.g. 'EXTERNAL_DB=1 helm-mysql', 'PART=main helm-fxa-mysql');
@@ -825,18 +826,24 @@ trap 'exit 143' TERM HUP
 # host_free_gb: GB free on the host's filesystem of the VM's disk (its qcow2 grows with what the
 # VM writes)
 host_free_gb() { df -Pk "${VM_DIR}" 2> /dev/null | awk 'NR == 2 { print int($4 / 1048576) }'; }
-slot_vssh() {
-  local needs=$1 cmd=$2 me want free; set_mypid; me=${MYPID}
-  # the host's disk: HOST_MIN_FREE_GB left after what the slot may write in the VM (10 GB for
-  # kind, else 8), or the run does not start; while it runs, under HOST_MIN_FREE_GB stops it
-  # (its stdin closed: in the VM its traps tear down, the kind cluster deleted)
+# host_room <needs>: the host's disk: HOST_MIN_FREE_GB left after what the slot may write in the
+# VM (10 GB for kind, else 8), or the run does not start (slot_vssh; a suite that prepares
+# something on the host first checks it before that too)
+host_room() {
+  local want free
   want=$(( HOST_MIN_FREE_GB + 8 ))
-  case ",${needs}," in *,kind,*) want=$(( HOST_MIN_FREE_GB + 10 )) ;; esac
+  case ",$1," in *,kind,*) want=$(( HOST_MIN_FREE_GB + 10 )) ;; esac
   free=$(host_free_gb)
   if [ -n "${free}" ] && [ "${free}" -lt "${want}" ]; then
     say "the host has ${free} GB free on ${VM_DIR}, this run needs ${want} (HOST_MIN_FREE_GB ${HOST_MIN_FREE_GB} and the slot's): not started"
     return 1
   fi
+}
+slot_vssh() {
+  local needs=$1 cmd=$2 me; set_mypid; me=${MYPID}
+  # while it runs, under HOST_MIN_FREE_GB stops it (its stdin closed: in the VM its traps tear
+  # down, the kind cluster deleted)
+  host_room "${needs}" || return 1
   local stop
   stop=$(mktemp)
   vssh "source ~/.ffs/lib.sh && FFS_STAMP_ALL=${STAMP_ALL:-} ffs_run ${SLOT_HELD} ${needs:--} $(printf '%q' "${cmd}")" \
@@ -996,11 +1003,14 @@ run_one() { # job
     helm-fxa-mysql|helm-fxa-mariadb) slot_vssh kind "${cd} && $(parity_export)tests/helm-fxa.sh e2e ${suite#helm-fxa-}" ;;
     collation)
       # (the VM has no Go: admin/collation_test.go as a test binary of this host's go, for the
-      # VM's architecture, which is the host's; a throwaway build cache)
+      # VM's architecture, which is the host's; a throwaway build cache in FFS_VM_TMP, default
+      # next to the VM's disk, on the filesystem the guard watches; only once the guard lets the
+      # run start)
       local bin="" go_env="GO_TEST=0" cache arch
+      host_room - || return 1
       if command -v go > /dev/null 2>&1; then
         case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; *) arch=amd64 ;; esac
-        cache=$(mktemp -d) bin=$(mktemp)
+        cache=$(mktemp -d "${FFS_VM_TMP:-${VM_DIR}}/collation-gocache.XXXXXX") bin=$(mktemp "${FFS_VM_TMP:-${VM_DIR}}/collation-admin.XXXXXX")
         if (cd "${REPO}/admin" && GOCACHE=${cache} CGO_ENABLED=0 GOOS=linux GOARCH=${arch} go test -c -o "${bin}" .) &&
            vssh "cat > ~/ffs-collation-${SLOT_HELD}.test && chmod +x ~/ffs-collation-${SLOT_HELD}.test" < "${bin}"; then
           go_env="ADMIN_TEST_BIN=\$HOME/ffs-collation-${SLOT_HELD}.test"

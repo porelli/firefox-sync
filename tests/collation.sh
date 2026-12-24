@@ -4,7 +4,7 @@
 # tables. A routine's parameters and variables are in the database's default collation, a table
 # in the one it was made with, and two collations of utf8mb4 in one comparison are an error
 # (1267, Illegal mix of collations). That is the case on a server with a collation-server of its
-# own, a database made with COLLATE or before the server's upgrade, and a users table converted
+# own, a database made with COLLATE or in utf8mb4 before the server's upgrade, and a users table converted
 # on the server it came from (docs/migrating.md, docs/databases.md#server-requirements).
 #
 # Usage: tests/collation.sh [image...]   (default: mariadb:lts mysql:lts; CI: also mysql:8.0, mysql:8)
@@ -184,20 +184,25 @@ run_case() {
     fi
     local status=$?
     grep -q -- '--- SKIP' "${LOG}" && status=skipped
+    # (a test renamed, or a binary of another checkout: "no tests to run" exits 0 too)
+    [ "${status}" != 0 ] || grep -q -- '--- PASS: TestSyncDBCollations' "${LOG}" || status=not-run
     check "${status}" 0 "${what}: the admin UI's allowlist and node load (admin/collation_test.go)"
   fi
 }
 
-# pull <image>: when it is not here yet, with retries: Docker Hub answers 429 (Too Many Requests)
-# to the runners' anonymous pulls at times, which passes within minutes
+# pull <image>: the newest of its tag (lts moves on: a host that keeps images, the local VM, would
+# test the first one it pulled), with retries: Docker Hub answers 429 (Too Many Requests) to
+# anonymous pulls at times, which passes within minutes. Every try failed: the image of this
+# host, when there is one, said; else a failure
 pull() {
-  local try
-  docker image inspect "$1" > /dev/null 2>&1 && return 0
-  for try in 1 2 3 4 5; do
+  local try tries=5 here=""
+  docker image inspect "$1" > /dev/null 2>&1 && here=1 tries=2
+  for try in $(seq 1 "${tries}"); do
     docker pull -q "$1" > /dev/null && return 0
-    [ "${try}" = 5 ] || { echo "  pull of $1 failed (try ${try}), again in $((try * 30)) s"; sleep $((try * 30)); }
+    [ "${try}" = "${tries}" ] || { echo "  pull of $1 failed (try ${try}), again in $((try * 30)) s"; sleep $((try * 30)); }
   done
-  return 1
+  [ -n "${here}" ] || return 1
+  echo "  WARNING: $1 could not be pulled: the one of this host, $(docker image inspect -f '{{.Created}}' "$1" 2> /dev/null | cut -c1-10)"
 }
 
 # run_image <image>

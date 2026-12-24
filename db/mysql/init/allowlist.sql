@@ -10,9 +10,9 @@
 -- a table made with only DEFAULT CHARSET=utf8mb4 in the server's default for utf8mb4
 -- (utf8mb4_uca1400_ai_ci on MariaDB 11.2 and later, utf8mb4_0900_ai_ci on MySQL 8 and later).
 -- The two differ on a database or server with its own collation-server or COLLATE (a database
--- of a MySQL 5.7-era or distribution configuration, or made before the server's upgrade), and
--- comparing them is an error (1267, Illegal mix of collations): every sign-up and every change
--- of the lists failed then. So the comparisons below name theirs, utf8mb4_bin: the uids are
+-- of a MySQL 5.7-era or distribution configuration, or made in utf8mb4 before the server's
+-- upgrade; not a latin1 one, where the Unicode side wins), and comparing them is an error
+-- (1267, Illegal mix of collations): every sign-up and every change of the lists failed then. So the comparisons below name theirs, utf8mb4_bin: the uids are
 -- lowercase hexadecimal (and '*dropped*'), stored lowercased, so a binary comparison is exact.
 -- This table and sync_refused_accounts (db_init.sh) are made in utf8mb4_bin too: the same on
 -- every server (MariaDB and MySQL, any version), their primary key used by those comparisons,
