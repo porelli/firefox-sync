@@ -39,8 +39,9 @@
 #   name stops it), CLIENT_IMAGE, INIT_SCRIPTS (the init's scripts, default db/mysql/init),
 #   ADMIN_TEST_BIN (a test binary of admin/, go test -c: instead of go test), GO_TEST=0 (no admin
 #   UI calls, when there is no Go: each case says NOT RUN, and so does the end; CI always runs
-#   them), OFFLINE=1 (no pull: the images of this host), COLLATION_IMAGES (the images when none
-#   are given)
+#   them), OFFLINE=1 (no pull: the images of this host), SKIP_PULL=1 (vm.sh's, as e2e.sh's: an
+#   image of this host is used as it is, a missing one pulled; PULL=1 pulls anyway),
+#   COLLATION_IMAGES (the images when none are given, by spaces or commas)
 set -u
 TESTS=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 CODE=$(dirname "${TESTS}")
@@ -233,7 +234,9 @@ run_case() {
 # anonymous pulls, a timeout) is tried again, up to 3 times, 30 s more each time; each pull at
 # most 240 s, so an image takes at most about 13 minutes. Another error (no such tag), or every
 # try failed: the image of this host, when there is one, said; else a failure. OFFLINE=1: no
-# pull, the image of this host
+# pull, the image of this host. SKIP_PULL=1 without PULL (vm.sh's, for every suite: the e2e suites
+# next to this one use the same tags, mariadb:lts and mysql:lts, which a pull here would change
+# under them): the image of this host, a missing one pulled; CI sets neither, so pulls every time
 pull() {
   local try here="" out
   docker image inspect "$1" > /dev/null 2>&1 && here=1
@@ -241,6 +244,7 @@ pull() {
     [ -n "${here}" ] || { echo "  OFFLINE: no $1 on this host"; return 1; }
     return 0
   fi
+  [ -n "${SKIP_PULL:-}" ] && [ -z "${PULL:-}" ] && [ -n "${here}" ] && return 0
   for try in 1 2 3; do
     out=$(timeout 240 docker pull -q "$1" 2>&1 > /dev/null) && return 0
     echo "  pull of $1 failed (try ${try}): $(printf '%s' "${out:-timed out}" | tail -n 1)"
@@ -287,8 +291,10 @@ run_image() {
   docker rm -f "${NAME}" > /dev/null 2>&1
 }
 
+# (by spaces or commas, as vm.sh's job variable)
+images=${COLLATION_IMAGES:-mariadb:lts mysql:lts}
 # shellcheck disable=SC2086 # (one image per word)
-[ "$#" -gt 0 ] || set -- ${COLLATION_IMAGES:-mariadb:lts mysql:lts}
+[ "$#" -gt 0 ] || set -- ${images//,/ }
 pull "${CLIENT_IMAGE}" || { echo "FAIL: the client image ${CLIENT_IMAGE} could not be pulled"; exit 1; }
 for image in "$@"; do
   run_image "${image}"

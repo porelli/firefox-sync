@@ -27,7 +27,8 @@
 #                           not in all; COLLATION_IMAGES for others: the admin UI's calls with a
 #                           test binary of admin/ built here by this host's go, in a folder of
 #                           FFS_VM_TMP (made if missing; default FFS_VM_DIR), removed after; no go:
-#                           it fails, unless GO_TEST=0 (then NOT RUN, also in the summary); CASES,
+#                           it fails, unless GO_TEST=0 (then NOT RUN, also in the summary of a
+#                           run of several jobs, and of test affected); CASES,
 #                           CLIENT_IMAGE and OFFLINE passed on; as a job variable COLLATION_IMAGES
 #                           comma-separated)
 #                           (the chart: tests/helm.sh lint, tests/helm.sh e2e <backend>,
@@ -693,6 +694,9 @@ ffs_slot_clean() {
   done
   # the test binary of vm.sh test collation, left by a run stopped before its own rm
   rm -f "${HOME}/ffs-collation-${slot}.test"
+  # and its database server (docker run --rm, removed by its trap; not when the run was killed):
+  # tests/slot.sh's name
+  docker rm -f "ffs-collation$([ "${slot}" = 0 ] || echo "-s${slot}")" > /dev/null 2>&1
   # the database servers of EXTERNAL_DB=1 (not compose's): <project>-extdb
   for c in $(docker ps -a --format '{{.Names}}' | grep -E -- '-extdb$'); do
     p=${c%-extdb}
@@ -970,7 +974,8 @@ prepare_images() {
 # a job: "[VAR=value ...] suite"; its name for the logs: suite.VAR-value...
 job_suite() { echo "${1##* }"; }
 job_vars() { local s=$1; [ "${s}" = "${s% *}" ] && return; echo "${s% *}"; }
-job_name() { local v; v=$(job_vars "$1"); echo "$(job_suite "$1")${v:+.$(echo "${v}" | tr ' =' '.-')}"; }
+# (a file name: a / of a value, an image's registry or namespace, made a -)
+job_name() { local v; v=$(job_vars "$1"); echo "$(job_suite "$1")${v:+.$(echo "${v}" | tr ' =/' '.--')}"; }
 # what may not run twice at once in one slot (the same project and ports)
 job_identity() {
   local suite vars
@@ -1040,7 +1045,8 @@ run_one() { # job
       # (COLLATION_IMAGES from the environment or the job's variables, each word quoted; the
       # binary removed by the command's own trap, also when ffs_run stops it)
       local images=${COLLATION_IMAGES:-} w words=""
-      [[ " ${vars} " =~ \ COLLATION_IMAGES=([^ ]*) ]] && images=${BASH_REMATCH[1]//,/ }
+      [[ " ${vars} " =~ \ COLLATION_IMAGES=([^ ]*) ]] && images=${BASH_REMATCH[1]}
+      images=${images//,/ }
       for w in ${images:-mariadb:lts mysql:8.0 mysql:lts}; do words="${words} $(printf '%q' "${w}")"; done
       slot_vssh - "trap 'rm -f ${vm_bin}' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM HUP; ${cd} && ${go_env} ${OFFLINE:+OFFLINE=1} ${CASES:+CASES=$(printf '%q' "${CASES}")} ${CLIENT_IMAGE:+CLIENT_IMAGE=$(printf '%q' "${CLIENT_IMAGE}")} tests/collation.sh${words}"
       rc=$?
@@ -1138,9 +1144,13 @@ summary() { # logs t0 job...
       failed=1
       if [ -s "${logs}/$(job_name "${j}").log" ]; then
         grep -sE '^FAIL|^FAILED|^vm.sh: ' "${logs}/$(job_name "${j}").log" | head -10 | sed 's/^/    /'
+      elif [ -f "${logs}/$(job_name "${j}").log" ]; then
+        echo "    its log is empty: the job printed nothing"
+      elif compgen -G "${logs}/vm-*.log" > /dev/null; then
+        # (no log: the job did not start, the reason in its slot's log of test affected)
+        echo "    no log: the job did not start, see the slot's log in ${logs} (vm-*.log)"
       else
-        # (no log: the job's slot did not start, the reason in its slot's log)
-        echo "    no log: see the slot's log in ${logs} (vm-*.log)"
+        echo "    no log: the job did not start, see the output above"
       fi
     fi
   done
@@ -1230,7 +1240,8 @@ affected_jobs() { # files...
       tests/helm.sh|tests/helm/mock-fxa.yaml) add helm-lint helm-mysql helm-postgres ;;
       tests/helm/lib.sh) add helm-lint helm-mysql helm-fxa-mysql ;;
       tests/helm/*|tests/helm_parity.py) add helm-lint ;;
-      tests/slot.sh) all=1 ;;
+      # (and collation, which these run too: SUITES_ALL has none of it)
+      tests/slot.sh|tests/vm/vm.sh) all=1; add collation ;;
       prepare_environment.sh) all=1 ;;
       *) all=1 ;;
     esac
