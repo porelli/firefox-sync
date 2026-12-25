@@ -229,8 +229,8 @@ run_case() {
   fi
 }
 
-# pull <image>: the newest of its tag (lts moves on: a host that keeps images, the local VM, would
-# test the first one it pulled). A transient error (Docker Hub's 429 Too Many Requests to
+# pull <image>: the newest of its tag, by default (lts moves on: a host that keeps images would
+# otherwise test the first one it pulled; the local VM opts out with SKIP_PULL=1, below). A transient error (Docker Hub's 429 Too Many Requests to
 # anonymous pulls, a timeout) is tried again, up to 3 times, 30 s more each time; each pull at
 # most 240 s, so an image takes at most about 13 minutes. Another error (no such tag), or every
 # try failed: the image of this host, when there is one, said; else a failure. OFFLINE=1: no
@@ -295,6 +295,7 @@ run_image() {
 images=${COLLATION_IMAGES:-mariadb:lts mysql:lts}
 # shellcheck disable=SC2086 # (one image per word)
 [ "$#" -gt 0 ] || set -- ${images//,/ }
+[ "$#" -gt 0 ] || { echo "COLLATION_IMAGES: no image given"; exit 2; }
 pull "${CLIENT_IMAGE}" || { echo "FAIL: the client image ${CLIENT_IMAGE} could not be pulled"; exit 1; }
 for image in "$@"; do
   run_image "${image}"

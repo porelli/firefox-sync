@@ -55,7 +55,8 @@ The changes are those since the commit before the push, when this workflow's run
 | `config/quadlet/`, `tests/podman.sh`, `tests/prepare_functions.sh`, `.github/scripts/pasta-apparmor.sh`, [migrating.md](../migrating.md) | - | yes | - |
 | `compose/fxa*.yml`, `compose/caddy.yml`, `tests/fxa_fix.sh` (`tests/podman.sh` compares its Quadlets with the compose files) | - | yes | yes |
 | [backups.md](../backups.md), [upgrading.md](../upgrading.md) (see [Docs that tests read](#docs-that-tests-read)) | yes | yes | - |
-| `tests/e2e.sh` and what only it uses: `tests/compose/sync.yml`, `tests/db_setup.sh`, `tests/collation.sh`, the Python tests it runs (`test_client_flow.py`, `test_admin_*.py`, `test_sync_allowlist.py`, `migrate_client.py`), `tests/dex.yml` | yes | - | - |
+| `tests/e2e.sh` and what only it uses: `tests/compose/sync.yml`, `tests/db_setup.sh`, the Python tests it runs (`test_client_flow.py`, `test_admin_*.py`, `test_sync_allowlist.py`, `migrate_client.py`), `tests/dex.yml` | yes | - | - |
+| `tests/collation.sh` (job `test-collation`, which runs with `test`) | yes | - | - |
 | `tests/compose/admin-build.yml`, `demo.yml`, `external-db.yml`, `tests/demo_seed.py`, `tests/conftest.py`, `tests/notify_sink.py` | yes | - | yes |
 | `tests/e2e-fxa.sh` and what only it uses: `tests/test_fxa_*.py` (but `test_fxa_upgrade.py`), `tests/browser/`, `tests/caddy/`, `tests/compose/fxa.yml`, `external-db-fxa.yml`, `proxy-*.yml`, `tests/mock_idp.mjs`, `tests/fxa-auth-sso-dev.json` | - | - | yes |
 | the docs and the other workflows' tests (the chart's, `tests/helm*`, `tests/fxa-upgrade.sh`, docs.yml's `tests/setup_output.sh`, `tests/proxy_render.sh` and `tests/proxy/`, the local `tests/migrate.sh`) | - | - | - |
