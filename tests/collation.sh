@@ -41,7 +41,7 @@
 #   UI calls, when there is no Go: each case says NOT RUN, and so does the end; CI always runs
 #   them), OFFLINE=1 (no pull: the images of this host), SKIP_PULL=1 (vm.sh's, as e2e.sh's: an
 #   image of this host is used as it is, a missing one pulled; PULL=1 pulls anyway),
-#   COLLATION_IMAGES (the images when none are given, by spaces or commas)
+#   COLLATION_IMAGES (the images when none are given, by spaces or commas; only separators: exit 2)
 set -u
 TESTS=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 CODE=$(dirname "${TESTS}")
@@ -230,8 +230,8 @@ run_case() {
 }
 
 # pull <image>: the newest of its tag, by default (lts moves on: a host that keeps images would
-# otherwise test the first one it pulled; the local VM opts out with SKIP_PULL=1, below). A transient error (Docker Hub's 429 Too Many Requests to
-# anonymous pulls, a timeout) is tried again, up to 3 times, 30 s more each time; each pull at
+# otherwise test the first one it pulled; the local VM opts out with SKIP_PULL=1, below). A
+# transient error (Docker Hub's 429 Too Many Requests to anonymous pulls, a timeout) is tried again, up to 3 times, 30 s more each time; each pull at
 # most 240 s, so an image takes at most about 13 minutes. Another error (no such tag), or every
 # try failed: the image of this host, when there is one, said; else a failure. OFFLINE=1: no
 # pull, the image of this host. SKIP_PULL=1 without PULL (vm.sh's, for every suite: the e2e suites

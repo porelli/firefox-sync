@@ -1047,6 +1047,12 @@ run_one() { # job
       local images=${COLLATION_IMAGES:-} w words=""
       [[ " ${vars} " =~ \ COLLATION_IMAGES=([^ ]*) ]] && images=${BASH_REMATCH[1]}
       images=${images//,/ }
+      # (given, but only separators: no image, an error, as tests/collation.sh's own)
+      if [ -n "${images}" ] && [ -z "${images//[[:space:]]/}" ]; then
+        vssh "rm -f ${vm_bin}" < /dev/null
+        say "COLLATION_IMAGES: no image given"
+        return 2
+      fi
       for w in ${images:-mariadb:lts mysql:8.0 mysql:lts}; do words="${words} $(printf '%q' "${w}")"; done
       slot_vssh - "trap 'rm -f ${vm_bin}' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM HUP; ${cd} && ${go_env} ${OFFLINE:+OFFLINE=1} ${CASES:+CASES=$(printf '%q' "${CASES}")} ${CLIENT_IMAGE:+CLIENT_IMAGE=$(printf '%q' "${CLIENT_IMAGE}")} tests/collation.sh${words}"
       rc=$?
