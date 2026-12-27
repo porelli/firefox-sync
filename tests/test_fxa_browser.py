@@ -487,6 +487,7 @@ def test_sign_up_and_sync(first_device):
 SYNC_SCOPE = "https://identity.mozilla.com/apps/oldsync"
 WEBCHANNEL = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
 FENIX = "a2270f727f45f648"
+FIREFOX_DESKTOP = "5882386c6d801776"
 KEYS_REFUSED = "Invalid redirect parameter"
 
 
@@ -504,9 +505,8 @@ def b64url(data):
 
 def open_oauth_sign_in(driver, client_id, redirect_uri):
     """The accounts pages as a phone opens them for a Sync sign-in with keys (application-
-    services' fxa-client, begin_oauth_flow): its client, the redirect URI it is registered with,
-    the Sync scope, a keys_jwk (a P-256 public key, as the phones make one) and PKCE; the
-    WebChannel's context with the URN (Firefox for iOS, desktop). The PKCE verifier."""
+    services' fxa-client, oauth_flow): its client, the Sync scope, a keys_jwk (a P-256 public
+    key, as the phones make one), PKCE and the redirect URI. The PKCE verifier."""
     jwk = chrome(driver, """
         const done = arguments[arguments.length - 1];
         crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"])
@@ -517,25 +517,25 @@ def open_oauth_sign_in(driver, client_id, redirect_uri):
     verifier = b64url(os.urandom(32))
     query = {
         "action": "email", "response_type": "code", "access_type": "offline", "client_id": client_id,
-        "redirect_uri": redirect_uri, "scope": f"profile {SYNC_SCOPE}", "state": uuid.uuid4().hex,
+        "scope": f"profile {SYNC_SCOPE}", "state": uuid.uuid4().hex,
         "code_challenge_method": "S256", "code_challenge": b64url(hashlib.sha256(verifier.encode()).digest()),
         "keys_jwk": b64url(json.dumps(jwk).encode()),
     }
-    if redirect_uri.startswith("urn:"):
-        query["context"] = "oauth_webchannel_v1"
+    query["redirect_uri"] = redirect_uri
     driver.get(f"{CONTENT}/authorization?{urlencode(query)}")
     return verifier
 
 
 def redirect_check(driver):
     """The email of first_device's account on the email-first page, then what the pages say:
-    the password (the redirect URI may have the Sync keys) or KEYS_REFUSED (it may not)"""
+    the password (the redirect URI may have the Sync keys), or their error page (it may not: its
+    details, folded, are KEYS_REFUSED)"""
     typed = False
     for _ in range(30):
         time.sleep(2)
         text = driver.execute_script("return (document.body || {}).innerText || ''")
-        if KEYS_REFUSED in text:
-            return KEYS_REFUSED
+        if KEYS_REFUSED in text or "Something went wrong" in heading_of(driver):
+            return f"refused: {KEYS_REFUSED if KEYS_REFUSED in text else heading_of(driver)!r} (the Sync keys' redirect check)"
         if visible(driver, PASSWORD_INPUT):
             return "password"
         emails = [e for e in visible(driver, EMAIL_INPUT) if not e.get_attribute("readonly")]
@@ -544,18 +544,26 @@ def redirect_check(driver):
             emails[0].send_keys(EMAIL)
             visible(driver, SUBMIT)[0].click()
             typed = True
-    return f"neither the password nor {KEYS_REFUSED!r}: {driver.current_url.split('?')[0]} {heading_of(driver)!r}"
+    return f"no password page: {driver.current_url.split('?')[0]} {heading_of(driver)!r}"
 
 
 def test_sync_clients_pass_the_redirect_check(first_device):
     # every client with the Sync scope, each redirect URI it is registered with (Firefox for
     # Android, iOS, the Reference Browser, desktop): the accounts pages let it have the Sync
     # keys (scopedKeys.validation, config/fxa/content-server.js). Mozilla's default allows only
-    # accounts.firefox.com's: "Invalid redirect parameter" right after the email on Android
+    # accounts.firefox.com's: "Invalid redirect parameter" right after the email on Android.
+    # Firefox for iOS signs in over the WebChannel (context=oauth_webchannel_v1, no
+    # redirect_uri): the pages check the client's first registered redirect URI, its
+    # /oauth/success/<id>, as here. The WebChannel's URN (the pages refuse it as a
+    # redirect_uri parameter) is desktop's, whose own sign-in test_sign_up_and_sync goes through
     first_uid(first_device)
     driver = start_firefox()
     results = {}
     for client_id, redirect_uri in sync_clients():
+        if redirect_uri == WEBCHANNEL:
+            assert client_id == FIREFOX_DESKTOP, (f"{client_id} is registered with the WebChannel's URN: its "
+                                                  "sign-in is not tested here, only desktop's (test_sign_up_and_sync)")
+            continue
         open_oauth_sign_in(driver, client_id, redirect_uri)
         results[(client_id, redirect_uri)] = redirect_check(driver)
     refused = {k: v for k, v in results.items() if v != "password"}
@@ -576,7 +584,8 @@ def test_android_sign_in_gets_the_sync_keys(first_device):
         url = driver.current_url
         if url.startswith(f"{redirect_uri}?"):
             return parse_qs(urlsplit(url).query)
-        assert KEYS_REFUSED not in driver.execute_script("return (document.body || {}).innerText || ''"), url
+        assert "Something went wrong" not in heading and KEYS_REFUSED not in driver.execute_script(
+            "return (document.body || {}).innerText || ''"), f"the pages refused the sign-in (the Sync keys' redirect check?): {url}"
 
     query = fill_in_accounts_pages(driver, finished, used_codes=used)
     http = requests.Session()

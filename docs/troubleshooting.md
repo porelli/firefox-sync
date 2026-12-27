@@ -55,15 +55,15 @@ then `docker compose up -d` (Quadlets: `./prepare_environment.sh --render-units`
 
 ### Invalid redirect parameter
 
-The accounts pages refused the phone's redirect URI for the Sync keys (`scopedKeys.validation`, see [Phones](accounts.md#phones)). Releases up to v2026.12.21 kept Mozilla's list, which has only `https://accounts.firefox.com/oauth/success/<client>`, so Firefox for Android could not sign in, nor Firefox for iOS, which the accounts server also refused its WebChannel URN. Desktop was not affected. Upgrade: the list follows `FXA_CONTENT_URL`.
+The accounts pages refused the phone's redirect URI for the Sync keys (`scopedKeys.validation`, see [Phones](accounts.md#phones)). Releases up to v2026.12.21 kept Mozilla's list, which has only `https://accounts.firefox.com/oauth/success/<client>`, so Firefox for Android and Firefox for iOS could not sign in. Desktop was not affected. Upgrade: the list follows `FXA_CONTENT_URL`.
 
-Until then, set `SCOPED_KEYS_VALIDATION` on `fxa-content`, JSON on one line, with your `FXA_CONTENT_URL` (here `https://accounts.example.com`). It replaces the whole list, so keep the URNs, or desktop and pairing stop:
+Until then, set `SCOPED_KEYS_VALIDATION` on `fxa-content`, JSON on one line, with your `FXA_CONTENT_URL` (here `https://accounts.example.com`). These are Firefox for Android, iOS and the Reference Browser. It replaces the whole list, so keep the URNs, or desktop and pairing stop:
 
 ```json
-{"https://identity.mozilla.com/apps/oldsync":{"redirectUris":["https://accounts.example.com/oauth/success/a2270f727f45f648","https://accounts.example.com/oauth/success/3c49430b43dfba77","urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel","urn:ietf:wg:oauth:2.0:oob:pair-auth-webchannel"]}}
+{"https://identity.mozilla.com/apps/oldsync":{"redirectUris":["https://accounts.example.com/oauth/success/a2270f727f45f648","https://accounts.example.com/oauth/success/1b1a3e44c54fbb58","https://accounts.example.com/oauth/success/3c49430b43dfba77","urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel","urn:ietf:wg:oauth:2.0:oob:pair-auth-webchannel"]}}
 ```
 
-With compose, in a compose file of your own added at the end of `COMPOSE_FILE` in `.env` ([The compose files](install/compose.md#the-compose-files)), under `services: fxa-content: environment:`, in single quotes; with the Quadlets, an `Environment='SCOPED_KEYS_VALIDATION=...'` line in a drop-in of `firefox-sync-fxa-content.container`; with the Helm chart, `kubectl set env` on the `fxa-content` Deployment (the next `helm upgrade` takes it away). Firefox for iOS also needs the accounts server to accept its URN, which only the release does. After the upgrade, remove the variable: as long as it is set, it replaces the list of the release (the content server's log says `SCOPED_KEYS_VALIDATION is set`).
+With compose, in a compose file of your own added at the end of `COMPOSE_FILE` in `.env` ([The compose files](install/compose.md#the-compose-files)), under `services: fxa-content: environment:`, in single quotes; with the Quadlets, an `Environment='SCOPED_KEYS_VALIDATION=...'` line in a drop-in of `firefox-sync-fxa-content.container`; with the Helm chart, `kubectl set env` on the `fxa-content` Deployment (the next `helm upgrade` takes it away). After the upgrade, remove the variable: as long as it is set, it replaces the list of the release (the content server's log says `SCOPED_KEYS_VALIDATION is set`).
 
 ## Backups
 
