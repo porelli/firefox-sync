@@ -37,7 +37,8 @@ const WEBCHANNEL = [
   'urn:ietf:wg:oauth:2.0:oob:pair-auth-webchannel', // pairing
 ];
 // the scopes of upstream's default, from the content server's own schema; if it cannot be
-// read (another layout of the image), the scopes of v1.350.0's
+// read (another layout of the image), those named in its configuration.js and v1.350.0's
+// (any newer scope keeps upstream's default, and the log says so)
 const UPSTREAM_SCOPES = [
   'https://identity.mozilla.com/apps/lockbox',
   'https://identity.mozilla.com/apps/notes',

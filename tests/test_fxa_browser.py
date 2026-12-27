@@ -905,4 +905,3 @@ def test_admin_confirms_a_sign_up_waiting_for_its_code():
                 pass
     warnings.warn(f"admin confirm, Firefox at the code prompt ({firefox_version(driver)}): by itself within 60 s: "
                   f"{by_itself or 'nothing'}; states {seen}; signing in again: {again or 'not needed'}")
-
