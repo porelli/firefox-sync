@@ -63,6 +63,7 @@ expect "false true true" compose/fxa.yml
 expect "false true true" compose/fxa-mariadb.yml
 expect "false true true" compose/caddy.yml
 expect "false true true" tests/fxa_fix.sh
+expect "false true true" tests/fxa_scoped_keys.js
 # tests/e2e.sh and tests/podman.sh read these pages
 expect "true true false" docs/backups.md
 expect "true true false" docs/upgrading.md

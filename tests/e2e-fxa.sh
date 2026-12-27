@@ -1043,6 +1043,16 @@ if [ -n "${DEMO:-}" ]; then
   exit "${FAILED}"
 fi
 
+# the clients with the Sync scope as fxa-auth registers them (test_fxa_browser.py signs in with
+# them); the content server allows the Sync keys to exactly the first registered redirect URI of
+# each (Firefox's WebChannel sign-in sends none) and pairing's URN, nothing for other scopes
+FXA_SYNC_CLIENTS=$(dc exec -T fxa-auth node -e 'console.log(JSON.stringify(require("/fxa-keys/oauth-clients.json").oauthServer.clients
+    .filter((c) => (c.allowedScopes || "").split(" ").includes("https://identity.mozilla.com/apps/oldsync"))
+    .flatMap((c) => c.redirectUri.split(",").map((uri) => [c.id, uri]))))' < /dev/null)
+export FXA_SYNC_CLIENTS
+scoped=$(dc exec -T -e FXA_SYNC_CLIENTS fxa-content node - < "${TESTS}/fxa_scoped_keys.js" 2>&1 | tail -1)
+check "${scoped%%:*}" ok "the content server's Sync keys: exactly the clients' first registered redirect URIs and pairing's (${scoped})"
+
 if runs flow; then
 echo "== sign-up, OAuth and sync through self-hosted FxA"
 # the tokens the accounts did not sign (test_foreign_tokens_are_refused): the opaque one goes
@@ -1573,11 +1583,6 @@ if [ -z "${SKIP_BROWSER:-}" ] && runs browser; then
   # with access control (FFS_ACCESS), its own tests first
   access_tests=""
   [ "${FFS_ACCESS}" = none ] || access_tests=/tests/test_fxa_access.py
-  # the clients with the Sync scope as fxa-auth registers them: test_fxa_browser.py signs in with each
-  FXA_SYNC_CLIENTS=$(dc exec -T fxa-auth node -e 'console.log(JSON.stringify(require("/fxa-keys/oauth-clients.json").oauthServer.clients
-    .filter((c) => (c.allowedScopes || "").split(" ").includes("https://identity.mozilla.com/apps/oldsync"))
-    .flatMap((c) => c.redirectUri.split(",").map((uri) => [c.id, uri]))))')
-  export FXA_SYNC_CLIENTS
   docker run --name "${browser}" --network "${PROJECT}_default" --shm-size 1g \
     -v "${TESTS}:/tests:ro" -v "${PROJECT}_caddy-ca:/caddy-ca:ro" -e BROWSER_ARTIFACTS=/tmp/ffs-browser-artifacts \
     -e FXA_CONTENT_URL -e MAILPIT_URL=http://mailpit:8025 -e PYTHONDONTWRITEBYTECODE=1 \

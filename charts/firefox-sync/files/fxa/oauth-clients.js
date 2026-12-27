@@ -33,8 +33,8 @@ const CLIENTS = [
   'ea3ca969f8c6bb0d', // Firefox Accounts
   '98e6508e88680e1a', // Firefox Accounts Settings
 ];
-// (a new one with the Sync scope: in SYNC_CLIENTS of content-server.js too, or the accounts
-// pages refuse it the Sync keys)
+// (a new one with the Sync scope: its first redirect URI in content-server.js too, PHONES for an
+// /oauth/success/<id>, or the accounts pages refuse it the Sync keys)
 const SCOPES = ['https://identity.mozilla.com/apps/oldsync'];
 const contentUrl = process.env.CONTENT_SERVER_URL.replace(/\/$/, '');
 const dev = JSON.parse(fs.readFileSync('config/dev.json', 'utf-8'));

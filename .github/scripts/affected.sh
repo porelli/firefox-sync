@@ -66,8 +66,9 @@ while IFS= read -r path || [ -n "${path}" ]; do
       | .github/scripts/pasta-apparmor.sh) jobs="podman" ;;
     # the accounts' and the bundled Caddy's compose files: tests/e2e-fxa.sh runs them,
     # tests/podman.sh compares its Quadlets with them (prepare_functions.sh reads every
-    # compose/*.yml); the check of the accounts images' fixes, sourced by both
-    compose/fxa*.yml | compose/caddy.yml | tests/fxa_fix.sh) jobs="podman fxa" ;;
+    # compose/*.yml); the check of the accounts images' fixes, sourced by both; the check of the
+    # content server's Sync keys, run by both (and tests/helm-fxa.sh)
+    compose/fxa*.yml | compose/caddy.yml | tests/fxa_fix.sh | tests/fxa_scoped_keys.js) jobs="podman fxa" ;;
     # tests/e2e.sh only: its helpers (tests/sync_logs.sh also tests/migrate.sh's, local only),
     # the Python tests it runs in the app container, its compose override (and the Dex and the
     # notification sink that override starts); and tests/collation.sh, of job test-collation,

@@ -32,6 +32,7 @@ on:
       - tests/helm/**
       - tests/test_client_flow.py
       - tests/test_fxa_*.py
+      - tests/fxa_scoped_keys.js
       - tests/browser/**
       - config/fxa/**
       - .env-example

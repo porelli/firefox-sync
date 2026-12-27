@@ -10,10 +10,10 @@ Environment:
   MAILPIT_URL      mail catcher API, e.g. http://mailpit:8025
   FIREFOX_BINARY   default: /usr/bin/firefox
   GECKODRIVER      default: /usr/local/bin/geckodriver
-  FXA_AUTH_URL     public URL of the accounts API (the phones' sign-in trades its code there)
+  FXA_AUTH_URL     public URL of the accounts API (Fenix's sign-in trades its code there)
   FXA_SYNC_CLIENTS the OAuth clients with the Sync scope as the auth server registers them,
                    [[client id, redirect URI], ...] (fxa-auth's /fxa-keys/oauth-clients.json,
-                   tests/e2e-fxa.sh and tests/helm-fxa.sh read it): the phones' sign-in
+                   tests/e2e-fxa.sh and tests/helm-fxa.sh read it): the WebChannel sign-in of each
   FFS_ACCESS       the access control in front of the hosts (tests/e2e-fxa.sh): mtls, each
                    Firefox has the client certificate /client-certs/client.p12 in its profile;
                    authelia, each Firefox signs in to Authelia first (FFS_SSO_USER, FFS_SSO_PASSWORD)
@@ -38,7 +38,7 @@ import threading
 import time
 import uuid
 import warnings
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import pytest
 import requests
@@ -485,17 +485,32 @@ def test_sign_up_and_sync(first_device):
 
 
 SYNC_SCOPE = "https://identity.mozilla.com/apps/oldsync"
-WEBCHANNEL = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
 FENIX = "a2270f727f45f648"
-FIREFOX_DESKTOP = "5882386c6d801776"
 KEYS_REFUSED = "Invalid redirect parameter"
+# what a phone's app does with the accounts pages' WebChannel messages (a desktop Firefox answers
+# only its own sign-in's): yes to fxaccounts:can_link_account, and it keeps what
+# fxaccounts:oauth_login hands it (the code and the state), in window.__ffsLogin
+PHONE_WEBCHANNEL = """
+    window.__ffsLogin = null;
+    window.addEventListener("WebChannelMessageToChrome", (e) => {
+      const detail = typeof e.detail === "string" ? JSON.parse(e.detail) : e.detail;
+      const message = detail.message || {};
+      if (message.command === "fxaccounts:can_link_account") {
+        window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: {
+          id: detail.id, message: { command: message.command, messageId: message.messageId, data: { ok: true } } } }));
+      } else if (message.command === "fxaccounts:oauth_login") {
+        window.__ffsLogin = message.data;
+      }
+    });
+"""
 
 
 def sync_clients():
+    """The ids of the clients fxa-auth registers with the Sync scope (FXA_SYNC_CLIENTS)"""
     raw = os.environ.get("FXA_SYNC_CLIENTS", "")
     assert raw, "FXA_SYNC_CLIENTS is not set: the clients with the Sync scope of fxa-auth's /fxa-keys/oauth-clients.json"
-    clients = [tuple(c) for c in json.loads(raw)]
-    assert FENIX in {c for c, _ in clients}, clients
+    clients = list(dict.fromkeys(c for c, _ in json.loads(raw)))
+    assert FENIX in clients, clients
     return clients
 
 
@@ -503,10 +518,12 @@ def b64url(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def open_oauth_sign_in(driver, client_id, redirect_uri):
-    """The accounts pages as a phone opens them for a Sync sign-in with keys (application-
-    services' fxa-client, oauth_flow): its client, the Sync scope, a keys_jwk (a P-256 public
-    key, as the phones make one), PKCE and the redirect URI. The PKCE verifier."""
+def open_webchannel_sign_in(driver, client_id):
+    """The accounts pages as Firefox for Android and iOS open them for a Sync sign-in with keys
+    (application-services' fxa-client, oauth_flow): their client, the Sync scope, a keys_jwk (a
+    P-256 public key, as they make one), PKCE, and the WebChannel's context with no redirect_uri.
+    The pages then check the first redirect URI the client is registered with. With
+    PHONE_WEBCHANNEL in the page. The PKCE verifier and the state."""
     jwk = chrome(driver, """
         const done = arguments[arguments.length - 1];
         crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"])
@@ -514,28 +531,36 @@ def open_oauth_sign_in(driver, client_id, redirect_uri):
           .then(j => done({ kty: j.kty, crv: j.crv, x: j.x, y: j.y }), e => done({ error: String(e) }));
     """)
     assert "error" not in jwk, jwk
-    verifier = b64url(os.urandom(32))
+    verifier, state = b64url(os.urandom(32)), uuid.uuid4().hex
     query = {
         "action": "email", "response_type": "code", "access_type": "offline", "client_id": client_id,
-        "scope": f"profile {SYNC_SCOPE}", "state": uuid.uuid4().hex,
-        "code_challenge_method": "S256", "code_challenge": b64url(hashlib.sha256(verifier.encode()).digest()),
-        "keys_jwk": b64url(json.dumps(jwk).encode()),
+        "scope": f"profile {SYNC_SCOPE}", "state": state, "code_challenge_method": "S256",
+        "code_challenge": b64url(hashlib.sha256(verifier.encode()).digest()),
+        "keys_jwk": b64url(json.dumps(jwk).encode()), "context": "oauth_webchannel_v1",
     }
-    query["redirect_uri"] = redirect_uri
     driver.get(f"{CONTENT}/authorization?{urlencode(query)}")
-    return verifier
+    for _ in range(15):
+        if visible(driver, EMAIL_INPUT):
+            break
+        time.sleep(1)
+    driver.execute_script(PHONE_WEBCHANNEL)
+    return verifier, state
 
 
-def redirect_check(driver):
-    """The email of first_device's account on the email-first page, then what the pages say:
-    the password (the redirect URI may have the Sync keys), or their error page (it may not: its
-    details, folded, are KEYS_REFUSED)"""
+def keys_refused(driver):
+    """The pages' error page, whose details (folded) say KEYS_REFUSED: the Sync keys' check"""
+    return KEYS_REFUSED in driver.execute_script("return (document.body || {}).innerText || ''") \
+        or "Something went wrong" in heading_of(driver)
+
+
+def password_or_refused(driver):
+    """The email of first_device's account on the email-first page, then what the pages show:
+    the password (the keys' check passed) or their error page (it refused)"""
     typed = False
     for _ in range(30):
         time.sleep(2)
-        text = driver.execute_script("return (document.body || {}).innerText || ''")
-        if KEYS_REFUSED in text or "Something went wrong" in heading_of(driver):
-            return f"refused: {KEYS_REFUSED if KEYS_REFUSED in text else heading_of(driver)!r} (the Sync keys' redirect check)"
+        if keys_refused(driver):
+            return f"refused: {heading_of(driver)!r} at {driver.current_url.split('?')[0]} (the Sync keys' redirect check)"
         if visible(driver, PASSWORD_INPUT):
             return "password"
         emails = [e for e in visible(driver, EMAIL_INPUT) if not e.get_attribute("readonly")]
@@ -547,53 +572,43 @@ def redirect_check(driver):
     return f"no password page: {driver.current_url.split('?')[0]} {heading_of(driver)!r}"
 
 
-def test_sync_clients_pass_the_redirect_check(first_device):
-    # every client with the Sync scope, each redirect URI it is registered with (Firefox for
-    # Android, iOS, the Reference Browser, desktop): the accounts pages let it have the Sync
-    # keys (scopedKeys.validation, config/fxa/content-server.js). Mozilla's default allows only
-    # accounts.firefox.com's: "Invalid redirect parameter" right after the email on Android.
-    # Firefox for iOS signs in over the WebChannel (context=oauth_webchannel_v1, no
-    # redirect_uri): the pages check the client's first registered redirect URI, its
-    # /oauth/success/<id>, as here. The WebChannel's URN (the pages refuse it as a
-    # redirect_uri parameter) is desktop's, whose own sign-in test_sign_up_and_sync goes through
+def test_webchannel_sign_in_of_each_sync_client_passes_the_keys_check(first_device):
+    # every client fxa-auth registers with the Sync scope (Firefox for Android, iOS, the
+    # Reference Browser, desktop), opened as fxa-client opens it: the pages check the client's
+    # first registered redirect URI against scopedKeys.validation (config/fxa/content-server.js)
+    # and must ask for the password. Mozilla's default lists only accounts.firefox.com's
+    # /oauth/success: "Something went wrong" (Invalid redirect parameter) for the phones
     first_uid(first_device)
     driver = start_firefox()
     results = {}
-    for client_id, redirect_uri in sync_clients():
-        if redirect_uri == WEBCHANNEL:
-            assert client_id == FIREFOX_DESKTOP, (f"{client_id} is registered with the WebChannel's URN: its "
-                                                  "sign-in is not tested here, only desktop's (test_sign_up_and_sync)")
-            continue
-        open_oauth_sign_in(driver, client_id, redirect_uri)
-        results[(client_id, redirect_uri)] = redirect_check(driver)
+    for client_id in sync_clients():
+        open_webchannel_sign_in(driver, client_id)
+        results[client_id] = password_or_refused(driver)
     refused = {k: v for k, v in results.items() if v != "password"}
-    assert not refused, ("the accounts pages refuse the Sync keys to these clients' registered redirect URIs "
-                         f"(allow them in config/fxa/content-server.js): {refused}")
+    assert not refused, f"the accounts pages refuse the Sync keys to these clients (config/fxa/content-server.js): {refused}"
 
 
-def test_android_sign_in_gets_the_sync_keys(first_device):
-    # Firefox for Android's whole sign-in: the pages send it to its redirect URI with a code,
-    # which it trades for its tokens and the Sync keys (keys_jwe)
+def test_fenix_webchannel_sign_in_gets_the_sync_keys(first_device):
+    # Fenix's client through the whole WebChannel sign-in, as the app: the password (a code if
+    # asked), the code the pages hand over fxaccounts:oauth_login, traded at /v1/oauth/token for
+    # a refresh token and the Sync keys (keys_jwe). No phone runs: PHONE_WEBCHANNEL answers
     first_uid(first_device)
-    redirect_uri = next(uri for client_id, uri in sync_clients() if client_id == FENIX)
     driver = start_firefox()
     used = set(mail_codes(EMAIL))
-    verifier = open_oauth_sign_in(driver, FENIX, redirect_uri)
+    verifier, state = open_webchannel_sign_in(driver, FENIX)
 
     def finished(heading):
-        url = driver.current_url
-        if url.startswith(f"{redirect_uri}?"):
-            return parse_qs(urlsplit(url).query)
-        assert "Something went wrong" not in heading and KEYS_REFUSED not in driver.execute_script(
-            "return (document.body || {}).innerText || ''"), f"the pages refused the sign-in (the Sync keys' redirect check?): {url}"
+        assert not keys_refused(driver), f"the pages refused the sign-in (the Sync keys' check?): {driver.current_url}"
+        return driver.execute_script("return window.__ffsLogin")
 
-    query = fill_in_accounts_pages(driver, finished, used_codes=used)
+    login = fill_in_accounts_pages(driver, finished, used_codes=used)
+    assert login.get("state") == state and login.get("code"), login
     http = requests.Session()
     http.verify = "/caddy-ca/root.crt"
     if os.environ.get("FFS_CLIENT_CERT"):
         http.cert = (os.environ["FFS_CLIENT_CERT"], os.environ["FFS_CLIENT_KEY"])
     res = http.post(f"{os.environ['FXA_AUTH_URL'].rstrip('/')}/v1/oauth/token", timeout=30, json={
-        "client_id": FENIX, "grant_type": "authorization_code", "code": query["code"][0], "code_verifier": verifier})
+        "client_id": FENIX, "grant_type": "authorization_code", "code": login["code"], "code_verifier": verifier})
     assert res.status_code == 200, res.text
     granted = res.json()
     assert SYNC_SCOPE in granted["scope"].split() and granted.get("keys_jwe") and granted.get("refresh_token"), granted
@@ -633,7 +648,15 @@ def test_second_device_gets_the_bookmark(first_device):
     wait_for_sync(driver)
     result = chrome(driver, SYNC, BOOKMARK_URL, None)
     assert result.get("status") == "success.sync", result
-    assert result["found"] == [BOOKMARK_TITLE], result
+    if result["found"] != [BOOKMARK_TITLE]:
+        # (seen once, not reproduced: the same account, a sync without an error, no bookmark;
+        # whether the two profiles synced to the same storage, and the first one's last sync)
+        first = chrome(first_device, """
+            const done = arguments[arguments.length - 1];
+            const { Weave } = ChromeUtils.importESModule("resource://services-sync/main.sys.mjs");
+            done({ cluster: Weave.Service.clusterURL, status: Weave.Status.sync, last: Services.prefs.getStringPref("services.sync.lastSync", "") });
+        """)
+        pytest.fail(f"the second profile did not get the bookmark: {result}; the first profile: {first}")
 
 
 def test_admin_shows_the_devices_and_the_data(first_device):
@@ -876,3 +899,4 @@ def test_admin_confirms_a_sign_up_waiting_for_its_code():
                 pass
     warnings.warn(f"admin confirm, Firefox at the code prompt ({firefox_version(driver)}): by itself within 60 s: "
                   f"{by_itself or 'nothing'}; states {seen}; signing in again: {again or 'not needed'}")
+
