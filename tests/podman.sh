@@ -1473,13 +1473,13 @@ if [ -z "${SKIP_FXA:-}" ]; then
   check "${ok}" yes "accounts web pages answer (quadlets)"
   # the Sync keys' redirect URIs: the content server's own scopedKeys.validation allows exactly
   # the first redirect URI fxa-auth registers for each client with the Sync scope (Firefox's
-  # WebChannel sign-in sends none) and pairing's URN, nothing for other scopes
+  # WebChannel sign-in sends none) and the pair-auth URN kept from Mozilla's default, nothing for other scopes
   # (tests/fxa_scoped_keys.js; compose and the chart: also a real Firefox, test_fxa_browser.py)
   sync_clients=$(podman exec firefox-sync-fxa-auth node -e 'console.log(JSON.stringify(require("/fxa-keys/oauth-clients.json").oauthServer.clients
     .filter((c) => (c.allowedScopes || "").split(" ").includes("https://identity.mozilla.com/apps/oldsync"))
     .flatMap((c) => c.redirectUri.split(",").map((uri) => [c.id, uri]))))' 2>&1)
-  scoped=$(podman exec -i -e FXA_SYNC_CLIENTS="${sync_clients}" -w /fxa/packages/fxa-content-server firefox-sync-fxa-content node - < "${TESTS}/fxa_scoped_keys.js" 2>&1 | tail -1)
-  check "${scoped%%:*}" ok "the content server's Sync keys: exactly the clients' first registered redirect URIs and pairing's (quadlets): ${scoped}"
+  scoped=$(podman exec -i -e FXA_SYNC_CLIENTS="${sync_clients}" -w /fxa/packages/fxa-content-server firefox-sync-fxa-content node - < "${TESTS}/fxa_scoped_keys.js" 2>&1 | tail -1 || true)
+  check "${scoped%%:*}" ok "the content server's Sync keys: exactly the clients' first registered redirect URIs and the pair-auth URN (quadlets): ${scoped}"
   # nothing leaves the stack: config/fxa/no-telemetry.env (EnvironmentFile=) in the container, the
   # pages' Glean pings to themselves (docs/accounts.md#telemetry)
   check "$(podman exec firefox-sync-fxa-content sh -c 'echo "${GLEAN_ENABLED} ${AMPLITUDE_DISABLED} ${CONTENT_SERVER_GLEAN_ENABLED} ${SENTRY_DSN-unset}${SENTRY_DSN:-empty} ${GLEAN_SERVER_ENDPOINT}"' 2>&1) $(podman exec firefox-sync-fxa-auth sh -c 'echo "${AMPLITUDE_ENABLED} ${AUTH_GLEAN_ENABLED}"' 2>&1)" \

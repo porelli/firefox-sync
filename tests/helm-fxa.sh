@@ -1858,15 +1858,15 @@ PY
   # admin confirms; the pairing server's websockets
   # the clients with the Sync scope as fxa-auth registers them (the chart's copy of
   # config/fxa/oauth-clients.js): the chart's content-server.js allows the Sync keys to exactly
-  # the first registered redirect URI of each and pairing's URN (tests/fxa_scoped_keys.js), and
+  # the first registered redirect URI of each and the pair-auth URN kept from Mozilla's default (tests/fxa_scoped_keys.js), and
   # the real Firefox below signs in with each
   local sync_clients scoped
   sync_clients=$(kubectl exec "deploy/${FULL}-fxa-auth" -c auth -- node -e 'console.log(JSON.stringify(require("/fxa-keys/oauth-clients.json").oauthServer.clients
     .filter((c) => (c.allowedScopes || "").split(" ").includes("https://identity.mozilla.com/apps/oldsync"))
     .flatMap((c) => c.redirectUri.split(",").map((uri) => [c.id, uri]))))') || fail "the OAuth clients of fxa-auth"
-  scoped=$(kubectl exec -i "deploy/${FULL}-fxa-content" -c content -- env FXA_SYNC_CLIENTS="${sync_clients}" node - < "${SCRIPT_DIR}/fxa_scoped_keys.js" 2>&1 | tail -1)
+  scoped=$(kubectl exec -i "deploy/${FULL}-fxa-content" -c content -- env FXA_SYNC_CLIENTS="${sync_clients}" node - < "${SCRIPT_DIR}/fxa_scoped_keys.js" 2>&1 | tail -1 || true)
   [[ "${scoped}" == ok:* ]] || fail "the content server's Sync keys: ${scoped}"
-  check "the content server's Sync keys: exactly the clients' first registered redirect URIs and pairing's (${scoped})"
+  check "the content server's Sync keys: exactly the clients' first registered redirect URIs and the pair-auth URN (${scoped})"
   if [[ -z "${SKIP_BROWSER:-}" ]]; then
     fxa_job browser "${BROWSER_IMAGE}" "/tests/test_fxa_browser.py /tests/test_fxa_pairing.py" ADMIN_FXA_CLIENT_ID=ad41a7e5f0c0ffee FXA_SYNC_CLIENTS="${sync_clients}" \
       || { # what the failed tests' Firefox windows showed (wait_job printed the last lines only)

@@ -5,7 +5,7 @@
 // scope, each registered redirect URI in its order (fxa-auth's /fxa-keys/oauth-clients.json).
 // Firefox signs in over the WebChannel without a redirect_uri, so the accounts pages check the
 // first one of each client: the effective scopedKeys.validation (config/fxa/content-server.js,
-// as the content server loads it) must allow exactly those and pairing's URN for the Sync scope,
+// as the content server loads it) must allow exactly those and the pair-auth URN kept from Mozilla's default for the Sync scope,
 // and nothing for every other scope. Prints "ok: ..." or what differs.
 const path = require('path');
 
