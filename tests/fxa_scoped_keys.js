@@ -7,7 +7,8 @@
 // first one of each client: the effective scopedKeys.validation (config/fxa/content-server.js,
 // as the content server loads it) must allow exactly those and the pair-auth URN kept from
 // Mozilla's default for the Sync scope, and nothing for every other scope. Prints "ok: ..." or
-// "FAIL: ..." (what differs, or the error when the config cannot be loaded), on one line.
+// "FAIL: ..." (what differs, or the error: a config that cannot be loaded, a bad
+// FXA_SYNC_CLIENTS), on one line.
 const path = require('path');
 
 const OLDSYNC = 'https://identity.mozilla.com/apps/oldsync';
@@ -41,5 +42,13 @@ function check() {
 try {
   console.log(check());
 } catch (e) {
-  console.log(`FAIL: ${String((e && e.message) || e).split('\n')[0]}`);
+  // (one line, whatever was thrown: the callers read only the last line)
+  let why;
+  try {
+    why = String((e && e.message) || e);
+  } catch {
+    why = Object.prototype.toString.call(e);
+  }
+  why = why.split('\n').map((l) => l.trim()).filter(Boolean)[0] || 'an empty error';
+  console.log(`FAIL: ${why}`);
 }

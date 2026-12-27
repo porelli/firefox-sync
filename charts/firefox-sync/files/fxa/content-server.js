@@ -8,10 +8,10 @@
 //   ($PUBLIC_URL) /oauth/success/<client> for the phones, the WebChannel URN for desktop.
 //   Mozilla's default lists Mozilla's own accounts.firefox.com/oauth/success/<client>, never
 //   this deployment's, and the WebChannel URNs: the phones stopped at "Invalid redirect
-//   parameter" while desktop worked. Here exactly: those phones'
-//   /oauth/success/<client> and the two WebChannel URNs (desktop's; pair-auth's, kept from
-//   Mozilla's default, which v1.350.0's pages do not check). Nothing for
-//   desktop's own /oauth/success/<id>, registered but never used by Firefox. Every other scope
+//   parameter" while desktop worked. Here exactly: those phones' /oauth/success/<client> and
+//   the two WebChannel URNs (desktop's; pair-auth's, kept from Mozilla's default, which
+//   v1.350.0's pages do not check). Nothing for desktop's own /oauth/success/<id>, registered
+//   but never used by Firefox. Every other scope
 //   of upstream's default (Lockbox, Notes, Send, 123done, Thunderbird...: their clients and keys
 //   are not on this server) gets no redirect URI. The config file replaces the default scope by
 //   scope; SCOPED_KEYS_VALIDATION, when set, replaces all of it (it must then be JSON).

@@ -1045,7 +1045,8 @@ fi
 
 # the clients with the Sync scope as fxa-auth registers them (test_fxa_browser.py signs in with
 # them); the content server allows the Sync keys to exactly the first registered redirect URI of
-# each (Firefox's WebChannel sign-in sends none) and the pair-auth URN kept from Mozilla's default, nothing for other scopes
+# each (Firefox's WebChannel sign-in sends none) and the pair-auth URN kept from Mozilla's
+# default, nothing for other scopes
 FXA_SYNC_CLIENTS=$(dc exec -T fxa-auth node -e 'console.log(JSON.stringify(require("/fxa-keys/oauth-clients.json").oauthServer.clients
     .filter((c) => (c.allowedScopes || "").split(" ").includes("https://identity.mozilla.com/apps/oldsync"))
     .flatMap((c) => c.redirectUri.split(",").map((uri) => [c.id, uri]))))' < /dev/null)

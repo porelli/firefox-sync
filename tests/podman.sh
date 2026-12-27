@@ -1473,7 +1473,8 @@ if [ -z "${SKIP_FXA:-}" ]; then
   check "${ok}" yes "accounts web pages answer (quadlets)"
   # the Sync keys' redirect URIs: the content server's own scopedKeys.validation allows exactly
   # the first redirect URI fxa-auth registers for each client with the Sync scope (Firefox's
-  # WebChannel sign-in sends none) and the pair-auth URN kept from Mozilla's default, nothing for other scopes
+  # WebChannel sign-in sends none) and the pair-auth URN kept from Mozilla's default, nothing
+  # for other scopes
   # (tests/fxa_scoped_keys.js; compose and the chart: also a real Firefox, test_fxa_browser.py)
   sync_clients=$(podman exec firefox-sync-fxa-auth node -e 'console.log(JSON.stringify(require("/fxa-keys/oauth-clients.json").oauthServer.clients
     .filter((c) => (c.allowedScopes || "").split(" ").includes("https://identity.mozilla.com/apps/oldsync"))

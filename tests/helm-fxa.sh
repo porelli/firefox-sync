@@ -1858,7 +1858,8 @@ PY
   # admin confirms; the pairing server's websockets
   # the clients with the Sync scope as fxa-auth registers them (the chart's copy of
   # config/fxa/oauth-clients.js): the chart's content-server.js allows the Sync keys to exactly
-  # the first registered redirect URI of each and the pair-auth URN kept from Mozilla's default (tests/fxa_scoped_keys.js), and
+  # the first registered redirect URI of each and the pair-auth URN kept from Mozilla's default
+  # (tests/fxa_scoped_keys.js), and
   # the real Firefox below signs in with each
   local sync_clients scoped
   sync_clients=$(kubectl exec "deploy/${FULL}-fxa-auth" -c auth -- node -e 'console.log(JSON.stringify(require("/fxa-keys/oauth-clients.json").oauthServer.clients
