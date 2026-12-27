@@ -1478,13 +1478,14 @@ if [ -z "${SKIP_FXA:-}" ]; then
   sync_clients=$(podman exec firefox-sync-fxa-auth node -e 'console.log(JSON.stringify(require("/fxa-keys/oauth-clients.json").oauthServer.clients
     .filter((c) => (c.allowedScopes || "").split(" ").includes("https://identity.mozilla.com/apps/oldsync"))
     .flatMap((c) => c.redirectUri.split(",").map((uri) => [c.id, uri]))))' 2>&1)
+  # (ffs-check: process.argv[1], which configuration.js takes as the process's name)
   # shellcheck disable=SC2016 # (node's template literal)
   check "$(podman exec -e FXA_SYNC_CLIENTS="${sync_clients}" -w /fxa/packages/fxa-content-server firefox-sync-fxa-content node -e '
     const all = require("./server/lib/configuration").get("scopedKeys.validation");
     const allowed = all["https://identity.mozilla.com/apps/oldsync"].redirectUris;
     const missing = JSON.parse(process.env.FXA_SYNC_CLIENTS).filter(([, uri]) => !allowed.includes(uri));
     const mozilla = JSON.stringify(all).match(/[a-z0-9.-]*(firefox\.com|mozilla\.org|allizom\.org|github\.io|lcip\.org)/g);
-    console.log(`missing: ${JSON.stringify(missing)}, Mozilla hosts: ${mozilla || "none"}`);' 2>&1 | tail -1)" \
+    console.log(`missing: ${JSON.stringify(missing)}, Mozilla hosts: ${mozilla || "none"}`);' ffs-check 2>&1 | tail -1)" \
     "missing: [], Mozilla hosts: none" "the Sync keys for each redirect URI fxa-auth registers for the clients with the Sync scope, none for Mozilla's hosts (quadlets): ${sync_clients}"
   # nothing leaves the stack: config/fxa/no-telemetry.env (EnvironmentFile=) in the container, the
   # pages' Glean pings to themselves (docs/accounts.md#telemetry)
