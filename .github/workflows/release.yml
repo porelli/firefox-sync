@@ -6,13 +6,15 @@ name: release
 #   once every CI run of that commit passed (the plan job waits for them);
 # - after the weekly (scheduled) runs of syncstorage-rs.yml and fxa.yml, once both completed:
 #   released only when what they published changed since the previous release (the upstream
-#   versions, the upstream patches applied) or CHANGELOG.md's Unreleased has entries. The tag
-#   goes on the commit the weekly runs built. Otherwise the run says why there is none;
+#   versions, the upstream patches applied) or CHANGELOG.md's Unreleased has entries that the
+#   previous release did not publish. The tag goes on the commit the weekly runs built.
+#   Otherwise the run says why there is none;
 # - by hand (workflow_dispatch) on the default branch, as the weekly one, with dry_run off;
 # - on a push to another branch: a dry run, what the weekly run would release now.
-# Then the publish job, the only one that writes (contents: write), creates the GitHub release
-# and moves Unreleased into a dated section of CHANGELOG.md with a commit [skip ci] to the
-# default branch.
+# When there is a release, the docs job runs the docs checks (docs-checks.yml, those of
+# docs.yml) on the commit released. Once they passed, the publish job, the only one that
+# writes (contents: write), creates the GitHub release and moves Unreleased into a dated
+# section of CHANGELOG.md with a commit [skip ci] to the default branch.
 on:
   push:
     branches:
@@ -30,9 +32,12 @@ on:
         type: boolean
         default: true
 
-# one release at a time, never cancelled; a branch's dry runs per branch, the newest only
+# one release at a time, never cancelled; a branch's dry runs per branch, the newest only. A
+# group of its own for a run after a non-scheduled syncstorage-rs or fxa run, whose job is
+# skipped, and for a dry run (a manual one, or any run where FFS_RELEASES=off): in publish it
+# would replace a release waiting there (a group keeps one pending run), or wait behind one
 concurrency:
-  group: release-${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref || 'publish' }}
+  group: release-${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref || github.event_name == 'workflow_run' && github.event.workflow_run.event != 'schedule' && format('skipped-{0}', github.run_id) || (vars.FFS_RELEASES == 'off' || github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref_name != github.event.repository.default_branch)) && format('dry-{0}', github.run_id) || 'publish' }}
   cancel-in-progress: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') }}
 
 permissions: {}
@@ -57,6 +62,7 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       target: ${{ steps.plan.outputs.target }}
       title: ${{ steps.plan.outputs.title }}
+      previous: ${{ steps.plan.outputs.previous }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -75,6 +81,8 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           EVENT: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
+          # (GitHub's == ignores the letter case)
+          RELEASES_OFF: ${{ vars.FFS_RELEASES == 'off' }}
         run: |
           case "${EVENT}" in
             push)
@@ -90,6 +98,8 @@ jobs:
                 args+=(--dry-run)
               fi ;;
           esac
+          # a repository that never releases plans as a dry run: no docs checks, nothing published
+          if [ "${RELEASES_OFF}" = true ]; then args+=(--dry-run); fi
           python3 -I .github/scripts/release.py plan "${args[@]}" --output "${RUNNER_TEMP}/release"
 
       - name: The release planned
@@ -99,10 +109,24 @@ jobs:
           path: ${{ runner.temp }}/release
           if-no-files-found: ignore
 
-  # a repository that never releases (a development copy, its repository variable
-  # FFS_RELEASES=off): it plans and prints the notes, and publishes nothing
-  publish:
+  # the docs checks of the commit released, those of docs.yml, before publish: for a tag too
+  # (its CI runs passed already, but they take minutes and check that very commit)
+  docs:
     needs: plan
+    if: needs.plan.outputs.release == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/docs-checks.yml
+    with:
+      ref: ${{ needs.plan.outputs.target }}
+      # the setup migrations released: those of the previous release
+      base: ${{ needs.plan.outputs.previous && format('refs/tags/{0}', needs.plan.outputs.previous) || '' }}
+
+  # a repository that never releases (a development copy, its repository variable
+  # FFS_RELEASES=off): it plans and prints the notes as a dry run, and publishes nothing.
+  # The plan never says release=true there; the vars check is a second guard
+  publish:
+    needs: [plan, docs]
     if: needs.plan.outputs.release == 'true' && vars.FFS_RELEASES != 'off'
     runs-on: ubuntu-latest
     permissions:

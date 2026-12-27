@@ -8,12 +8,15 @@ import importlib.util
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location(
-    "release", Path(__file__).resolve().parent.parent / ".github/scripts/release.py")
+    "release", ROOT / ".github/scripts/release.py")
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
@@ -328,6 +331,111 @@ class WaitForCI(unittest.TestCase):
         self.assertIn("no CI run of", why)
         why = release.wait_for_ci(self.GH([self.run_(conclusion="failure")]), "a" * 40, 0, 60)
         self.assertIn("did not pass", why)
+
+
+class AlreadyReleased(unittest.TestCase):
+    """The entries the previous release published do not count again (a run queued behind it,
+    or its CHANGELOG.md push failed); a tag releases what its commit has."""
+
+    # the previous release's commit: FILLED's entries; the commit released: one more
+    PREVIOUS = FILLED
+    TARGET = FILLED.replace("- The pool's keep-alive.\n", "- The pool's keep-alive.\n- A new fix.\n", 1)
+
+    def test_without_released(self):
+        kept, dropped = release.without_released(release.unreleased_entries(self.TARGET),
+                                                 release.unreleased_entries(self.PREVIOUS))
+        self.assertEqual(dropped, ["- A QR code for phones.", "- A user.js download,\n  for computers.",
+                                   "- The pool's keep-alive."])
+        self.assertEqual(release.render_sections(kept), "### Fixed\n\n- A new fix.\n")
+        kept, dropped = release.without_released(release.unreleased_entries(FILLED), [])
+        self.assertEqual((kept, dropped), (release.unreleased_entries(FILLED), []))
+
+    def plan(self, event, previous=PREVIOUS, target=TARGET, prev_state=STATE):
+        files = {("t" * 40, "CHANGELOG.md"): target, ("v2026.11.02", "CHANGELOG.md"): previous}
+        body = f"notes\n<!-- release-state: {json.dumps(prev_state)} -->\n"
+
+        class GH:
+            def __init__(self, *args):
+                pass
+
+            def releases(self):
+                return [{"tag_name": "v2026.11.02", "body": body}]
+
+            def tags(self, prefix):
+                return []
+
+        def git(*args):
+            return "" if args[0] == "merge-base" else "t" * 40
+
+        argv = ["plan", "--event", event, "--target", "t" * 40]
+        argv += ["--tag", "v2026.11.09"] if event == "tag" else []
+        guard = mock.Mock(wraps=release.without_released)
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_OUTPUT": ""}), \
+                mock.patch.multiple(release, GitHub=GH, Registry=mock.Mock(), git=git,
+                                    file_at=lambda sha, path: files.get((sha, path)),
+                                    published=lambda registry: {"state": STATE, "images": []},
+                                    chart_versions=lambda registry: [], wait_for_ci=lambda *a: None,
+                                    _ls_remote=lambda url: "",
+                                    without_released=guard), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            release.main(argv + ["--output", d])
+            decision = json.loads(Path(d, "decision.json").read_text(encoding="utf-8"))
+            unreleased = Path(d, "unreleased.md").read_text(encoding="utf-8")
+        self.log = out.getvalue()
+        return decision, unreleased, guard
+
+    def test_plan_drops_what_the_previous_release_published(self):
+        decision, unreleased, guard = self.plan("manual")
+        guard.assert_called_once()
+        self.assertTrue(decision["release"])
+        self.assertEqual(unreleased, "### Fixed\n\n- A new fix.\n")
+        # each entry dropped is in the log (its first line)
+        self.assertIn("already in v2026.11.02, not counted: - A user.js download,\n", self.log)
+        self.assertNotIn("not counted: - A new fix.", self.log)
+        # nothing else new: no release
+        decision, unreleased, _ = self.plan("schedule", target=FILLED)
+        self.assertFalse(decision["release"])
+        self.assertIn("nothing new since v2026.11.02", decision["why"])
+        self.assertEqual(unreleased, "")
+        # new images still make one
+        decision, _, _ = self.plan("schedule", target=FILLED, prev_state=state(fxa="v1.348.0"))
+        self.assertTrue(decision["release"])
+
+    def test_plan_tag_keeps_its_entries(self):
+        decision, unreleased, guard = self.plan("tag", target=FILLED)
+        guard.assert_not_called()
+        self.assertTrue(decision["release"])
+        self.assertIn("- The pool's keep-alive.", unreleased)
+
+
+class Workflows(unittest.TestCase):
+    """release.yml publishes only after docs-checks.yml passed on the commit released."""
+
+    @staticmethod
+    def jobs(path):
+        text = (ROOT / path).read_text(encoding="utf-8")
+        body = text.split("\njobs:\n", 1)[1]
+        return dict(re.findall(r"^  ([\w-]+):\n((?:(?:    .*)?\n)*)", body, re.M))
+
+    def test_release_needs_the_docs_checks(self):
+        jobs = self.jobs(".github/workflows/release.yml")
+        self.assertIn("uses: ./.github/workflows/docs-checks.yml", jobs["docs"])
+        self.assertIn("ref: ${{ needs.plan.outputs.target }}", jobs["docs"])
+        # the setup migrations against the previous release, fetched strictly
+        self.assertRegex(jobs["docs"], r"base: \$\{\{ needs\.plan\.outputs\.previous && ")
+        self.assertNotIn("base_optional", jobs["docs"])
+        self.assertIn("previous: ${{ steps.plan.outputs.previous }}", jobs["plan"])
+        self.assertIn("needs.plan.outputs.release == 'true'", jobs["docs"])
+        self.assertRegex(jobs["publish"], r"needs: \[plan, docs\]")
+
+    def test_docs_deploys_after_its_checks(self):
+        jobs = self.jobs(".github/workflows/docs.yml")
+        self.assertIn("uses: ./.github/workflows/docs-checks.yml", jobs["checks"])
+        self.assertIn("needs: checks", jobs["deploy"])
+        checks = (ROOT / ".github/workflows/docs-checks.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_call:", checks)
+        self.assertNotIn("pages: write", checks)
 
 
 if __name__ == "__main__":

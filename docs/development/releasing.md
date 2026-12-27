@@ -19,6 +19,16 @@ A release is a GitHub release with a calendar version, `vYYYY.MM.DD`, and `.2`, 
 
 - **After the weekly runs.** Once the scheduled runs of syncstorage-rs.yml and fxa.yml both completed, there is a release only if something is new since the previous release: the syncstorage-rs, accounts (mozilla/fxa) or pairing server version of the published images, or the [upstream patches](upstream-patches.md) applied to them (the `org.firefox-sync.upstream-patches` label), or entries under Unreleased in CHANGELOG.md. Otherwise the run says why there is none (`nothing new since v2026.11.02: ...`). The tag goes on the commit the weekly runs built. The first run without any release of this kind before releases.
 
+  Entries already in the previous release do not count again: those under Unreleased in CHANGELOG.md at the previous release's tag are left out of the decision and of the notes. A release queued behind another one (the concurrency group runs them one at a time) reads a CHANGELOG.md from before that release's CHANGELOG.md commit, so without this it would publish the same entries twice. The same goes when that commit's push failed: the entries stay under Unreleased until you move them by hand, and are not released again. A tag is exempt: it always releases the Unreleased of its commit, even one already released.
+
+Every release, whichever way it was started, then runs the docs checks on the commit it releases: the `docs` job of release.yml calls [docs-checks.yml](/.github/workflows/docs-checks.yml), the checks of [docs.yml](/.github/workflows/docs.yml) (the links, the docs coverage, the setup's output and migrations, the reverse proxy's configuration and the docs site, but not the Pages deployment). The setup migrations are compared with those of the previous release. The checks take a few minutes. If one fails, nothing is published, and the run shows which check failed. A run that has nothing to release, and a dry run, skip them. To recover:
+
+- a flaky check (a registry or network error): *Re-run failed jobs* of the release.yml run;
+- a weekly or manual release: fix it on the default branch, then *Run workflow* of release.yml with `dry_run` off, which releases the new head;
+- a tag: its commit is fixed. Delete the tag (`git push <remote> :refs/tags/vYYYY.MM.DD`, and `git tag -d`), then tag a fixed commit and push it again. Alternatively, *Run workflow* releases the head under today's tag (`.2` if the failed tag is today's), and the old tag stays without a release.
+
+The checks run as the docs-checks.yml of the run's own release.yml: for a weekly run, the one on the default branch's head when the run started, not the one of the commit released (GitHub cannot take a called workflow from a commit chosen at run time). A change to the checks pushed after the commit the weekly runs built can therefore fail on that commit, for example a new step that runs a test file the commit does not have yet, and a re-run fails the same way. Then start the release by hand: *Run workflow* releases the head, which has both.
+
 The release:
 
 - the title `vYYYY.MM.DD — syncstorage-rs X.Y.Z, accounts vA.B.C`;
@@ -27,7 +37,7 @@ The release:
 
 Only that last job, `publish`, can write (`contents: write`); the decision runs with read access.
 
-A copy of the repository that must never release (a development repository that is fast-forwarded into this one) sets its repository variable `FFS_RELEASES=off`: release.yml still decides and prints the notes, and `publish` is skipped, so no tag, release or CHANGELOG.md commit is made there.
+A copy of the repository that must never release (a development repository that is fast-forwarded into this one) sets its repository variable `FFS_RELEASES=off`: release.yml still decides and prints the notes as a dry run (`FFS_RELEASES` in any letter case): the docs checks and `publish` are skipped, so no tag, release or CHANGELOG.md commit is made there.
 
 To see what would be released now, without releasing:
 
@@ -37,7 +47,7 @@ GITHUB_REPOSITORY=<owner>/<repository> GITHUB_TOKEN="$(gh auth token)" \
 python3 -I tests/test_release.py
 ```
 
-On every push to another branch than the default one, release.yml runs that dry run and prints the notes. By hand, *Run workflow* on the default branch with `dry_run` off decides as the weekly run does, without waiting for it. The token needs to read the packages (`read:packages`) for the image tags and labels.
+On every push to another branch than the default one, release.yml runs that dry run and prints the notes. A dry run never waits behind a release, nor replaces one waiting to start. By hand, *Run workflow* on the default branch with `dry_run` off decides as the weekly run does, without waiting for it. The token needs to read the packages (`read:packages`) for the image tags and labels.
 
 ## The changelog
 

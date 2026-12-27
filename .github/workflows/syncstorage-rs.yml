@@ -40,6 +40,7 @@ on:
       - 'docs/reverse-proxy.md'
       - 'docs/troubleshooting.md'
       - '.github/workflows/docs.yml'
+      - '.github/workflows/docs-checks.yml'
       - 'tests/check_markdown_links.py'
       - 'tests/test_check_markdown_links.py'
       - 'tests/check_docs_coverage.py'

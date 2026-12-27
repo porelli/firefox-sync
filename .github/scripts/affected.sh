@@ -32,7 +32,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     # paths-ignore of the workflow; a push with only these runs it not at all): no test of
     # this workflow reads them
     *README.md | docs/* | mkdocs.yml | CHANGELOG.md | LICENSE | .gitignore \
-      | .github/workflows/docs.yml | .github/workflows/release.yml | .github/scripts/release.py \
+      | .github/workflows/docs.yml | .github/workflows/docs-checks.yml | .github/workflows/release.yml | .github/scripts/release.py \
       | tests/check_*.py | tests/test_check_*.py | tests/test_release.py | tests/vm/* \
       | .github/dependabot.yml | .github/workflows/dependencies.yml | .github/scripts/dependencies.py \
       | tests/test_dependencies.py) jobs="" ;;

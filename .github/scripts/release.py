@@ -13,11 +13,13 @@ plan decides whether there is a release (docs/development/releasing.md#releases)
   schedule  after the weekly runs of syncstorage-rs.yml and fxa.yml (both completed): only
             if what they publish changed since the previous release (the syncstorage-rs,
             accounts and pairing server versions of the images, the upstream patches applied
-            to them) or CHANGELOG.md's Unreleased has entries. Otherwise no release, and why
+            to them) or CHANGELOG.md's Unreleased has entries (other than those the
+            previous release published). Otherwise no release, and why
   manual    as schedule, for the commit --target, without waiting for the weekly runs
 With --output it writes there decision.json, notes.md (the release notes) and
 unreleased.md (the Unreleased section released); in GitHub Actions it sets the step outputs
-release, tag, target and title. --dry-run prints the same and never says release=true.
+release, tag, target, title and previous (the previous release's tag). --dry-run prints the
+same and never says release=true.
 
 changelog moves the entries of Unreleased (those of --released, an unreleased.md of plan,
 when given: entries added since the released commit stay) into a section
@@ -549,6 +551,14 @@ def file_at(sha, path):
         return None
 
 
+def without_released(unreleased, released):
+    """(the entries of unreleased that are not in released, those that are): released is the
+    Unreleased of the previous release's commit, what that release published."""
+    done = {e for _, entries in released for e in entries}
+    kept = [(heading, [e for e in entries if e not in done]) for heading, entries in unreleased]
+    return kept, [e for _, entries in unreleased for e in entries if e in done]
+
+
 def default_branch():
     return os.environ.get("DEFAULT_BRANCH") or "main"
 
@@ -648,6 +658,13 @@ def plan(args):
     current = published(registry)
     previous_tag, previous_state = previous_release(gh.releases())
     unreleased = unreleased_entries(file_at(target, "CHANGELOG.md"))
+    # the entries the previous release published do not count again: a run queued behind it
+    # reads a CHANGELOG.md from before its CHANGELOG.md commit (or that commit's push failed).
+    # A tag releases what its commit has
+    if args.event != "tag" and previous_tag:
+        unreleased, dropped = without_released(unreleased, unreleased_entries(file_at(previous_tag, "CHANGELOG.md")))
+        for entry in dropped:
+            print(f"release: already in {previous_tag}, not counted: {entry.splitlines()[0]}")
     release, why = decide(args.event, previous_tag, previous_state, current["state"], unreleased)
     if args.event != "tag":
         tag = next_tag(now.date(), gh.tags(now.strftime("v%Y.%m.%d")))
@@ -671,7 +688,7 @@ def plan(args):
     print(f"release: {'would publish' if args.dry_run else 'publishing'} {heading}" if release else
           f"release: {heading} is not published")
     print("----- notes.md -----\n" + text + "--------------------")
-    return stop(release, why, tag=tag, target=target, title=heading)
+    return stop(release, why, tag=tag, target=target, title=heading, previous=previous_tag or "")
 
 
 def changelog(args):

@@ -1,66 +1,31 @@
 name: docs
-# The links of the documentation (tests/check_markdown_links.py): every relative link, #anchor
-# and blob/main URL of the markdown files, and with --code the doc references of the code
-# (the admin UI's help links, the scripts' messages, the chart's NOTES); the setup
-# migrations against db/setup-manifest (tests/setup_migrations.sh); and the files the setup's
-# questions write (tests/setup_output.sh), and the configuration of the reverse proxy
-# (tests/proxy_render.sh: nginx, Caddy and Traefik read it). On every push, with no
-# paths filter: it takes a few minutes and needs no image of ours. See docs/development/testing.md#links.
+# The docs checks (docs-checks.yml: the links and the code's doc references, the docs
+# coverage, the setup's output and migrations, the reverse proxy's configuration, the docs
+# site) on every push, with no paths filter, and on a manual run. release.yml runs the same
+# checks on the commit it releases. See docs/development/testing.md#links.
 #
-# The coverage of the docs (tests/check_docs_coverage.py): every Helm value, Prometheus
-# metric, event and alert kind and setup check of the admin UI on its page. And on a push to
-# another branch than the default one, a warning (never a failure) when it changes a feature
-# but no docs, or no entry under Unreleased in CHANGELOG.md (tests/check_docs_changed.py). See
-# docs/development/testing.md#docs-coverage.
+# On a push to another branch than the default one, a warning (never a failure) when it
+# changes a feature but no docs, or no entry under Unreleased in CHANGELOG.md
+# (tests/check_docs_changed.py). See docs/development/testing.md#docs-coverage.
 #
-# The docs site (mkdocs.yml): built with --strict on every push, so a broken link, a missing
-# #anchor or a page left out of the nav fails here; published on GitHub Pages from main only.
-# See docs/development/testing.md#docs-site. A manual run on main publishes as a push does: the
-# dependencies workflow starts it so after merging an update (docs/development/dependencies.md).
+# The docs site is published on GitHub Pages from main only, once the checks passed. A manual
+# run on main publishes as a push does: the dependencies workflow starts it so after merging
+# an update (docs/development/dependencies.md).
 on:
   workflow_dispatch:
   push:
 permissions:
   contents: read
 jobs:
-  links:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          # (the commit before too: on main the released setup migrations are those of HEAD^)
-          fetch-depth: 2
-      - name: Self-test of the checker
-        run: python3 -I tests/test_check_markdown_links.py
-      - name: Links
-        run: python3 -I tests/check_markdown_links.py --code --settings
-      - name: Self-test of the coverage checks
-        run: |
-          python3 -I tests/test_check_docs_coverage.py
-          python3 -I tests/test_check_docs_changed.py
-      # the release decision and CHANGELOG.md's rewriting (docs/development/releasing.md#releases)
-      - name: Self-test of the release script
-        run: python3 -I tests/test_release.py
-      # the gate of Dependabot's pull requests (docs/development/dependencies.md)
-      - name: Self-test of the dependencies gate
-        run: python3 -I tests/test_dependencies.py
-      - name: Docs coverage
-        run: python3 -I tests/check_docs_coverage.py
-      # the questions of prepare_environment.sh write what the setup before them wrote, for the
-      # same choices (no container runtime: stubs, docs/development/testing.md)
-      - name: Setup output
-        run: bash tests/setup_output.sh
-      # the configuration of the reverse proxy it writes into proxy/ (setup/proxy.sh): the same as
-      # tests/proxy/<case>/, and read by nginx, Caddy and Traefik themselves (their latest images)
-      - name: Reverse proxy configuration
-        run: CONTAINERS=1 bash tests/proxy_render.sh
-      # db/setup-manifest: every setup migration with its checksum, those of main unchanged
-      # (docs/databases.md#setup-migrations)
-      - name: Setup migrations
-        run: |
-          git fetch --no-tags --depth=50 origin main:refs/remotes/origin/main || echo "no main to compare with"
-          bash tests/setup_migrations.sh
+  checks:
+    uses: ./.github/workflows/docs-checks.yml
+    with:
+      # the setup migrations released: on main, those of the commit before the push (after a
+      # force push it may be gone: then HEAD^)
+      base: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event.before || '' }}
+      base_optional: true
+      # the site uploaded for the deploy job
+      pages: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
   # a feature changed without its docs, or without a CHANGELOG.md entry, in this push: a
   # warning, unless a commit says "Docs: none (<reason>)", "Changelog: none (<reason>)"
   # (docs/development/testing.md#docs-with-the-features)
@@ -77,39 +42,9 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
         run: python3 -I tests/check_docs_changed.py --base "$BEFORE"
-  site:
-    runs-on: ubuntu-latest
-    env:
-      # the Material team's notice about MkDocs 2.0, printed on every build
-      NO_MKDOCS_2_WARNING: "1"
-      # the site and repository of mkdocs.yml: those of the repository this runs in (a fork, the
-      # development repository), not the defaults of mkdocs.yml (the public one)
-      FFS_SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
-      FFS_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-      FFS_REPO_NAME: ${{ github.repository }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-      - name: Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.x"
-          cache: pip
-          cache-dependency-path: docs/requirements.txt
-      - name: MkDocs
-        run: pip install -r docs/requirements.txt
-      - name: Build
-        run: mkdocs build --strict
-      - name: The anchors of GitHub are ids of the site
-        run: python3 -I tests/check_site_anchors.py
-      - name: Upload
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-        uses: actions/upload-pages-artifact@v5
-        with:
-          path: site
   deploy:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    needs: [links, site]
+    needs: checks
     runs-on: ubuntu-latest
     permissions:
       pages: write
