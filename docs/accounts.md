@@ -288,7 +288,7 @@ To be sure it stays so:
 
 ### Phones
 
-Firefox for Android (and forks with its client id, such as IronFox) and Firefox for iOS sign in over the WebChannel, like desktop: they open the accounts pages with `context=oauth_webchannel_v1` and send no redirect URI. The pages then hand the Sync keys only if the first redirect URI the client is registered with is in the content server's `scopedKeys.validation`. For the phones that is your `FXA_CONTENT_URL`'s `/oauth/success/<client>`; for desktop, the WebChannel URN. Mozilla's default lists only `https://accounts.firefox.com/oauth/success/<client>`, so with it the phones stopped at `Invalid redirect parameter` while desktop worked.
+Firefox for Android (and forks with its client id, such as IronFox) and Firefox for iOS sign in over the WebChannel, like desktop: they open the accounts pages with `context=oauth_webchannel_v1` and send no redirect URI. The pages then hand the Sync keys only if the first redirect URI the client is registered with is in the content server's `scopedKeys.validation`. For the phones that is your `FXA_CONTENT_URL`'s `/oauth/success/<client>`; for desktop, the WebChannel URN. Mozilla's default lists Mozilla's own `https://accounts.firefox.com/oauth/success/<client>`, never your server's, and the WebChannel URNs, so with it the phones stopped at `Invalid redirect parameter` while desktop worked.
 
 [config/fxa/content-server.js](/config/fxa/content-server.js) sets the list for your deployment, the same with compose, the Quadlets and the Helm chart:
 

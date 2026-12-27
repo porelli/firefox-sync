@@ -6,8 +6,9 @@
 //   (context=oauth_webchannel_v1, no redirect_uri), so the pages check the first redirect URI
 //   their client is registered with (config/fxa/oauth-clients.js): this deployment's
 //   ($PUBLIC_URL) /oauth/success/<client> for the phones, the WebChannel URN for desktop.
-//   Mozilla's default lists only accounts.firefox.com's /oauth/success/<client>, so the phones
-//   stopped at "Invalid redirect parameter" while desktop worked. Here exactly: those phones'
+//   Mozilla's default lists Mozilla's own accounts.firefox.com/oauth/success/<client>, never
+//   this deployment's, and the WebChannel URNs: the phones stopped at "Invalid redirect
+//   parameter" while desktop worked. Here exactly: those phones'
 //   /oauth/success/<client> and the two WebChannel URNs (desktop, pairing). Nothing for
 //   desktop's own /oauth/success/<id>, registered but never used by Firefox. Every other scope
 //   of upstream's default (Lockbox, Notes, Send, 123done, Thunderbird...: their clients and keys
@@ -57,7 +58,8 @@ if (own !== undefined) {
     parsed = undefined;
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    console.error(`SCOPED_KEYS_VALIDATION is set but is not a JSON object (${own.trim() ? 'invalid JSON' : 'empty'}): the content server cannot start with it. Remove the variable to use this deployment's list (docs/troubleshooting.md#invalid-redirect-parameter)`);
+    const why = !own.trim() ? 'empty' : parsed === undefined ? 'invalid JSON' : `JSON but not an object: ${own.trim().slice(0, 40)}`;
+    console.error(`SCOPED_KEYS_VALIDATION is set but is not a JSON object (${why}): the content server cannot start with it. Remove the variable to use this deployment's list (docs/troubleshooting.md#invalid-redirect-parameter)`);
     process.exit(1);
   }
 }
@@ -67,8 +69,17 @@ try {
   // (configuration.js names the process after process.argv[1], this script)
   scopes = Object.keys(require(path.resolve('server/lib/configuration')).default('scopedKeys.validation'));
 } catch (e) {
-  console.log(`The content server's default scopes not readable (${String(e.message).split('\n')[0]}): those of v1.350.0 get no keys`);
-  scopes = UPSTREAM_SCOPES;
+  // then the scope names of configuration.js's text, its scopedKeys block, and v1.350.0's
+  let text = '';
+  try {
+    text = fs.readFileSync('server/lib/configuration.js', 'utf-8');
+  } catch (e2) {
+    text = '';
+  }
+  const block = (text.match(/scopedKeys\s*:\s*\{[\s\S]*?env:\s*'SCOPED_KEYS_VALIDATION'/) || [''])[0];
+  const found = [...block.matchAll(/'([a-z]+:\/\/[^']+)'\s*:\s*\{\s*redirectUris/g)].map((m) => m[1]);
+  scopes = [...new Set([...UPSTREAM_SCOPES, ...found])];
+  console.log(`The content server's default scopes not readable (${String(e.message).split('\n')[0]}): only these get no keys, ${found.length ? `from configuration.js's text and v1.350.0's` : "v1.350.0's"} (${scopes.filter((s) => s !== OLDSYNC).join(', ')}); any other scope of a newer release keeps upstream's default redirect URIs`);
 }
 const validation = Object.fromEntries(
   [...new Set([OLDSYNC, ...scopes])].map((scope) => [scope, { redirectUris: [] }])

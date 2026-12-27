@@ -101,7 +101,7 @@ Locally, in the [local VM](#local-vm): `REPO=<worktree> tests/vm/vm.sh test e2e-
 ### What CI does not test
 
 - Sync with Mozilla's real accounts: the tests sign in through a mock of them (upstream's mock FxA), and upstream's tokenserver test against Mozilla's stage accounts is left out.
-- Firefox on Android and iOS: their sync, pairing from the phone's side, client certificates. The real Firefox of the tests is the desktop one, on Linux. Their sign-in up to the Sync keys is tested: `test_fxa_browser.py` opens the accounts pages as the phones do and answers their WebChannel as the apps do (see [Accounts](#accounts)), but no phone signs in or syncs.
+- Firefox on Android and iOS: their sync, pairing from the phone's side, client certificates. The real Firefox of the tests is the desktop one, on Linux. Their sign-in is tested up to the Sync keys' check for each phone client, and through to the keys (`keys_jwe`) for Firefox for Android's: `test_fxa_browser.py` opens the accounts pages as the phones do and answers their WebChannel as the apps do (see [Accounts](#accounts)), but no phone signs in, pairs or syncs.
 - The self-hosted accounts on PostgreSQL: Mozilla's accounts server does not support it, so neither does this project. Not a gap.
 
 ## Local VM

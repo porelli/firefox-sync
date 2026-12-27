@@ -520,8 +520,9 @@ def b64url(data):
 
 def open_webchannel_sign_in(driver, client_id):
     """The accounts pages as Firefox for Android and iOS open them for a Sync sign-in with keys
-    (application-services' fxa-client, oauth_flow): their client, the Sync scope, a keys_jwk (a
-    P-256 public key, as they make one), PKCE, and the WebChannel's context with no redirect_uri.
+    (application-services' fxa-client, _begin_oauth_flow and oauth_flow): the entrypoint and
+    service=sync, their client, the Sync scope, a keys_jwk (a P-256 public key, as they make
+    one), PKCE, and the WebChannel's context with no redirect_uri.
     The pages then check the first redirect URI the client is registered with. With
     PHONE_WEBCHANNEL in the page. The PKCE verifier and the state."""
     jwk = chrome(driver, """
@@ -532,11 +533,13 @@ def open_webchannel_sign_in(driver, client_id):
     """)
     assert "error" not in jwk, jwk
     verifier, state = b64url(os.urandom(32)), uuid.uuid4().hex
+    # (in fxa-client's order: _begin_oauth_flow's, then oauth_flow's; Fenix's entrypoint)
     query = {
-        "action": "email", "response_type": "code", "access_type": "offline", "client_id": client_id,
-        "scope": f"profile {SYNC_SCOPE}", "state": state, "code_challenge_method": "S256",
-        "code_challenge": b64url(hashlib.sha256(verifier.encode()).digest()),
-        "keys_jwk": b64url(json.dumps(jwk).encode()), "context": "oauth_webchannel_v1",
+        "action": "email", "response_type": "code", "entrypoint": "home-menu", "service": "sync",
+        "client_id": client_id, "state": state, "code_challenge_method": "S256",
+        "code_challenge": b64url(hashlib.sha256(verifier.encode()).digest()), "access_type": "offline",
+        "keys_jwk": b64url(json.dumps(jwk).encode()), "scope": f"profile {SYNC_SCOPE}",
+        "context": "oauth_webchannel_v1",
     }
     driver.get(f"{CONTENT}/authorization?{urlencode(query)}")
     for _ in range(15):
@@ -576,8 +579,11 @@ def test_webchannel_sign_in_of_each_sync_client_passes_the_keys_check(first_devi
     # every client fxa-auth registers with the Sync scope (Firefox for Android, iOS, the
     # Reference Browser, desktop), opened as fxa-client opens it: the pages check the client's
     # first registered redirect URI against scopedKeys.validation (config/fxa/content-server.js)
-    # and must ask for the password. Mozilla's default lists only accounts.firefox.com's
-    # /oauth/success: "Something went wrong" (Invalid redirect parameter) for the phones
+    # and must ask for the password. Mozilla's default has desktop's (the WebChannel URN), not
+    # the phones' (this server's /oauth/success/<id>): "Something went wrong" (Invalid redirect
+    # parameter) for the phones. (The pages run that check when the password page renders, so
+    # it shows here; if upstream moves it to the submit, the Fenix test below and
+    # tests/fxa_scoped_keys.js, an exact check of the list, still catch a wrong list)
     first_uid(first_device)
     driver = start_firefox()
     results = {}
