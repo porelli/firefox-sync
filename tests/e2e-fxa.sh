@@ -1573,11 +1573,16 @@ if [ -z "${SKIP_BROWSER:-}" ] && runs browser; then
   # with access control (FFS_ACCESS), its own tests first
   access_tests=""
   [ "${FFS_ACCESS}" = none ] || access_tests=/tests/test_fxa_access.py
+  # the clients with the Sync scope as fxa-auth registers them: test_fxa_browser.py signs in with each
+  FXA_SYNC_CLIENTS=$(dc exec -T fxa-auth node -e 'console.log(JSON.stringify(require("/fxa-keys/oauth-clients.json").oauthServer.clients
+    .filter((c) => (c.allowedScopes || "").split(" ").includes("https://identity.mozilla.com/apps/oldsync"))
+    .flatMap((c) => c.redirectUri.split(",").map((uri) => [c.id, uri]))))')
+  export FXA_SYNC_CLIENTS
   docker run --name "${browser}" --network "${PROJECT}_default" --shm-size 1g \
     -v "${TESTS}:/tests:ro" -v "${PROJECT}_caddy-ca:/caddy-ca:ro" -e BROWSER_ARTIFACTS=/tmp/ffs-browser-artifacts \
     -e FXA_CONTENT_URL -e MAILPIT_URL=http://mailpit:8025 -e PYTHONDONTWRITEBYTECODE=1 \
     -e FXA_PAIRING_URL -e ADMIN_PASSWORD -e ADMIN_URL=https://admin.fxa.test -e ADMIN_FXA_CLIENT_ID \
-    -e FXA_AUTH_URL -e FXA_PROFILE_URL -e SYNC_PUBLIC_URL -e FFS_ACCESS "${ACCESS_RUN[@]}" \
+    -e FXA_AUTH_URL -e FXA_PROFILE_URL -e SYNC_PUBLIC_URL -e FFS_ACCESS -e FXA_SYNC_CLIENTS "${ACCESS_RUN[@]}" \
     "${BROWSER_IMAGE}" sh -c "$(pytest_sh "${access_tests} /tests/test_fxa_browser.py /tests/test_fxa_pairing.py ${PYTEST_ARGS}" "grep -h FirefoxAccounts /tmp/ffs-firefox-*.log | grep -E 'ERROR|WARN' | tail -10")" < /dev/null
   check "$?" 0 "real Firefox sign-up and sync, pairing server"
   pages=$(mktemp -d "${RUNNER_TEMP:-/tmp}/ffs-browser-artifacts.XXXXXX")

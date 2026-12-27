@@ -280,10 +280,22 @@ To be sure it stays so:
 ## What works
 
 - Tested on every release: sign-up, email confirmation, sign-in, OAuth for Sync, syncing, and a second device. A real Firefox signs up on one profile through the accounts pages, and a second profile signs in and receives its bookmark.
+- Firefox for Android and iOS sign in with these accounts: see [Phones](#phones).
 - Send tab to device uses Mozilla's public push service, as Firefox does with Mozilla accounts.
 - Pairing a phone with a QR code ([Pair a phone](firefox.md#pair-a-phone)) uses Mozilla's channel server, unless you run your own: see [Pairing](reverse-proxy.md#pairing). Its image follows `FXA_IMAGE`; with Mozilla's accounts image, set `FXA_PAIRING_IMAGE` too.
 - The accounts service rate-limits sign-in attempts itself, in Redis, with upstream's `rate-limit-rules.txt`. For example: 5 failed sign-ins per IP address and email in 15 minutes. It reads the client's address from `X-Forwarded-For`, see [Client IP address](reverse-proxy.md#client-ip-address).
 - Not available: payments and subscriptions, the recovery phone (SMS), sign-in with Google or Apple ([Third-party sign-in](#third-party-sign-in)), and the deferred clean-up tasks and event notifications to other services. They need Google Cloud. The [security history](#security-history) does not.
+
+### Phones
+
+Firefox for Android (and forks with its client id, such as IronFox) and Firefox for iOS sign in through the accounts pages like desktop does, then get the Sync keys at a redirect URI of their own. The accounts pages hand the keys only to the redirect URIs in the content server's `scopedKeys.validation`. Mozilla's default lists `https://accounts.firefox.com/oauth/success/<client>`, which a phone pointed to your server never uses: it asks for your `FXA_CONTENT_URL`'s `/oauth/success/<client>` (Android) or the WebChannel URN (iOS). [config/fxa/content-server.js](/config/fxa/content-server.js) sets the list for your deployment, the same with compose, the Quadlets and the Helm chart:
+
+- for the Sync scope, `FXA_CONTENT_URL/oauth/success/<client>` of each Firefox client this server registers with it (desktop, Android, iOS, the Reference Browser), and the WebChannel URNs `urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel` (desktop, iOS) and `urn:ietf:wg:oauth:2.0:oob:pair-auth-webchannel` (pairing). Nothing else: no Mozilla host, no other client (Firefox for Fire TV is not registered here);
+- for Mozilla's other scopes with keys (Lockbox, Notes, Send, 123done, Thunderbird's Sync), nothing: their clients and keys are not on this server, so their entries named Mozilla's hosts for nothing.
+
+Firefox for iOS is also registered with the WebChannel URN, the redirect URI it sends.
+
+`SCOPED_KEYS_VALIDATION` in `fxa-content`'s environment still wins, and replaces the whole list (every scope): the content server's log says so at start. Remove it once you run a release with this list: see [Invalid redirect parameter](troubleshooting.md#invalid-redirect-parameter).
 
 ### Only your own accounts
 

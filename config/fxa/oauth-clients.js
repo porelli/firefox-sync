@@ -3,7 +3,10 @@
 // accounts pages cannot give Firefox the Sync keys: "OAuth login completed
 // without scoped keys") to the file named by $1, taken from the auth server's own
 // config/dev.json so they follow upstream, with the redirect URIs pointing to
-// this deployment ($CONTENT_SERVER_URL) instead of http://localhost:3030.
+// this deployment ($CONTENT_SERVER_URL) instead of http://localhost:3030. Firefox for iOS
+// also gets the WebChannel URN, the redirect URI its Rust client sends (dev.json lists only
+// /oauth/success/<id> for it). config/fxa/content-server.js lets the accounts pages hand the
+// Sync keys to these redirect URIs: a new client with the Sync scope goes there too.
 // The Firefox clients are all public (PKCE), Firefox never sends a secret: the secrets
 // published in dev.json are replaced with the hash of a random one nobody knows.
 // With $ADMIN_FXA_CLIENT_ID (and $ADMIN_OIDC_REDIRECT_URL) it also registers the
@@ -34,6 +37,10 @@ const CLIENTS = [
   '98e6508e88680e1a', // Firefox Accounts Settings
 ];
 const SCOPES = ['https://identity.mozilla.com/apps/oldsync'];
+// redirect URIs added to those of dev.json
+const EXTRA_REDIRECTS = {
+  '1b1a3e44c54fbb58': ['urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel'],
+};
 const contentUrl = process.env.CONTENT_SERVER_URL.replace(/\/$/, '');
 const dev = JSON.parse(fs.readFileSync('config/dev.json', 'utf-8'));
 const clients = dev.oauthServer.clients
@@ -41,7 +48,9 @@ const clients = dev.oauthServer.clients
   .map(({ hashedSecret, hashedSecretPrevious, ...c }) => ({
     ...c,
     hashedSecret: crypto.createHash('sha256').update(crypto.randomBytes(32)).digest('hex'),
-    redirectUri: c.redirectUri.split('http://localhost:3030').join(contentUrl),
+    redirectUri: [
+      ...new Set([...c.redirectUri.split('http://localhost:3030').join(contentUrl).split(','), ...(EXTRA_REDIRECTS[c.id] || [])]),
+    ].join(','),
   }));
 const notPublic = clients.filter((c) => !c.publicClient).map((c) => c.id);
 if (notPublic.length) {

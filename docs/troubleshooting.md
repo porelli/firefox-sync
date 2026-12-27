@@ -36,6 +36,7 @@ Symptoms and their fixes, by area. Each entry starts with what you see: an error
 - **The accounts services stay `(health: starting)`.** They can take a few minutes after a start or an upgrade.
 - **A new release runs on the old schema with Quadlets.** `podman auto-update` replaced the accounts services without running the migrations: see [Quadlets](upgrading.md#quadlets).
 - **Firefox refuses to sign in to your accounts server.** The release is too old for that Firefox (for example Firefox 154 needs a recent one, because it switched to Bearer tokens). Upgrade: see [Self-hosted accounts](upgrading.md#self-hosted-accounts).
+- **Firefox for Android (or iOS) stops right after the email: `Something went wrong. Error details: Invalid redirect parameter`.** See [Invalid redirect parameter](#invalid-redirect-parameter).
 - **Firefox signs in to the account, but Sync never starts; the admin UI's setup check says "Sign-in keys (FXA_OAUTH_SERVER_URL) ... connection refused".** See [Sign-in keys: connection refused](#sign-in-keys-connection-refused).
 - **`docker compose up -d` fails with `bind: address already in use`** for a port of the host (`127.0.0.1:9000`, `127.0.0.1:5000`...). Something else on the host has that port. Run `./prepare_environment.sh --upgrade`: it moves the ports something else took to the next free ones and writes `proxy/` again ([Ports in use](reverse-proxy.md#ports-in-use)); then put the new `proxy/` file into your proxy. By hand: change only that `*_EXPORT_PORT` in `.env`, then `./prepare_environment.sh --render-proxy`.
 
@@ -51,6 +52,18 @@ FXA_AUTH_EXPORT_PORT=127.0.0.1:9010
 ```
 
 then `docker compose up -d` (Quadlets: `./prepare_environment.sh --render-units`, then restart the units it names). The setup itself picks a free host port for you when one is in use ([Ports in use](reverse-proxy.md#ports-in-use)), and never changes the ports inside the stack.
+
+### Invalid redirect parameter
+
+The accounts pages refused the phone's redirect URI for the Sync keys (`scopedKeys.validation`, see [Phones](accounts.md#phones)). Releases up to v2026.12.21 kept Mozilla's list, which has only `https://accounts.firefox.com/oauth/success/<client>`, so Firefox for Android could not sign in, nor Firefox for iOS, which the accounts server also refused its WebChannel URN. Desktop was not affected. Upgrade: the list follows `FXA_CONTENT_URL`.
+
+Until then, set `SCOPED_KEYS_VALIDATION` on `fxa-content`, JSON on one line, with your `FXA_CONTENT_URL` (here `https://accounts.example.com`). It replaces the whole list, so keep the URNs, or desktop and pairing stop:
+
+```json
+{"https://identity.mozilla.com/apps/oldsync":{"redirectUris":["https://accounts.example.com/oauth/success/a2270f727f45f648","https://accounts.example.com/oauth/success/3c49430b43dfba77","urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel","urn:ietf:wg:oauth:2.0:oob:pair-auth-webchannel"]}}
+```
+
+With compose, in a compose file of your own added at the end of `COMPOSE_FILE` in `.env` ([The compose files](install/compose.md#the-compose-files)), under `services: fxa-content: environment:`, in single quotes; with the Quadlets, an `Environment='SCOPED_KEYS_VALIDATION=...'` line in a drop-in of `firefox-sync-fxa-content.container`; with the Helm chart, `kubectl set env` on the `fxa-content` Deployment (the next `helm upgrade` takes it away). Firefox for iOS also needs the accounts server to accept its URN, which only the release does. After the upgrade, remove the variable: as long as it is set, it replaces the list of the release (the content server's log says `SCOPED_KEYS_VALIDATION is set`).
 
 ## Backups
 

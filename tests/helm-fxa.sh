@@ -1856,13 +1856,19 @@ PY
   # a real Firefox, as tests/e2e-fxa.sh's (Firefox's image, as its own user): sign-up on one
   # profile, Sync to a second one, the admin UI's sign-in with these accounts, a sign-up the
   # admin confirms; the pairing server's websockets
+  # (with the clients with the Sync scope as fxa-auth registers them, from the chart's copy of
+  # config/fxa/oauth-clients.js: it signs in with each, through the chart's content-server.js)
   if [[ -z "${SKIP_BROWSER:-}" ]]; then
-    fxa_job browser "${BROWSER_IMAGE}" "/tests/test_fxa_browser.py /tests/test_fxa_pairing.py" ADMIN_FXA_CLIENT_ID=ad41a7e5f0c0ffee \
+    local sync_clients
+    sync_clients=$(kubectl exec "deploy/${FULL}-fxa-auth" -c auth -- node -e 'console.log(JSON.stringify(require("/fxa-keys/oauth-clients.json").oauthServer.clients
+      .filter((c) => (c.allowedScopes || "").split(" ").includes("https://identity.mozilla.com/apps/oldsync"))
+      .flatMap((c) => c.redirectUri.split(",").map((uri) => [c.id, uri]))))') || fail "the OAuth clients of fxa-auth"
+    fxa_job browser "${BROWSER_IMAGE}" "/tests/test_fxa_browser.py /tests/test_fxa_pairing.py" ADMIN_FXA_CLIENT_ID=ad41a7e5f0c0ffee FXA_SYNC_CLIENTS="${sync_clients}" \
       || { # what the failed tests' Firefox windows showed (wait_job printed the last lines only)
         kubectl logs job/fxa-test-browser | sed -n '/^==== /,/^=* FAILURES/p' | head -300
         fail "test_fxa_browser.py, test_fxa_pairing.py failed"; }
     got=$(kubectl logs job/fxa-test-browser | tail -1)
-    [[ "${got}" =~ ^10\ passed(,\ [0-9]+\ warnings?)?\ in ]] || fail "test_fxa_browser.py, test_fxa_pairing.py: not their 10 tests passed: ${got}"
+    [[ "${got}" =~ ^12\ passed(,\ [0-9]+\ warnings?)?\ in ]] || fail "test_fxa_browser.py, test_fxa_pairing.py: not their 12 tests passed: ${got}"
     check "a real Firefox (test_fxa_browser.py) and the pairing server (test_fxa_pairing.py) through the Ingresses: ${got}"
   fi
 
