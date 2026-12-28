@@ -12,6 +12,8 @@ What changed for those who run firefox-sync. A release gets the entries of Unrel
 
 ### Fixed
 
+- Self-hosted accounts: the "Continue with Google" and "Continue with Apple" buttons, which can't work self-hosted, are gone from the accounts pages. Our accounts images now carry the upstream fix [mozilla/fxa#22130](https://github.com/mozilla/fxa/pull/22130), so the pages follow the `GOOGLE_AUTH_ENABLED=false` and `APPLE_AUTH_ENABLED=false` the stack sets since v2026.12.21; nothing to change in `.env`. Mozilla's own images still show them. See [The buttons](docs/accounts.md#the-buttons).
+
 ### Security
 
 ## v2026.12.28 — 2026-12-28

@@ -85,6 +85,7 @@ Today:
 |---|---|---|
 | [mozilla/fxa#21494](https://github.com/mozilla/fxa/pull/21494) | `fxa-mono` | the accounts' migrations on MariaDB 12, see [MariaDB 12](../accounts.md#mariadb-12) |
 | [mozilla/fxa#21731](https://github.com/mozilla/fxa/pull/21731) | `fxa-mono` | with mysql2, `fxa-migrations` exited without an error when the database refused its user (a wrong `FXA_MYSQL_PASSWORD`), instead of stopping at once with `Access denied`, see [Troubleshooting](../troubleshooting.md#self-hosted-accounts) |
+| [mozilla/fxa#22130](https://github.com/mozilla/fxa/pull/22130) | `fxa-mono` | the accounts pages showed "Continue with Google" and "Continue with Apple", which can't work self-hosted, whatever `GOOGLE_AUTH_ENABLED` and `APPLE_AUTH_ENABLED` said, see [The buttons](../accounts.md#the-buttons) |
 
 Each image lists what was applied in its label `org.firefox-sync.upstream-patches`:
 
