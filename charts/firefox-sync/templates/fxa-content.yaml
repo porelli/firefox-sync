@@ -110,6 +110,19 @@ spec:
               value: "false"
             - name: APPLE_AUTH_ENABLED
               value: "false"
+            {{- with include "firefox-sync.fxaOidc" . | fromJson }}
+            # the button of your own OpenID Connect provider (fxa.sso.oidc): compose's
+            - name: OIDC_AUTH_ENABLED
+              value: "true"
+            - name: OIDC_AUTH_NAME
+              value: {{ .name | default "" | quote }}
+            - name: OIDC_AUTH_CLIENT_ID
+              value: {{ .clientId | default "" | quote }}
+            - name: OIDC_AUTH_AUTHORIZATION_ENDPOINT
+              value: {{ .authorizationEndpoint | default "" | quote }}
+            - name: OIDC_AUTH_REDIRECT_URI
+              value: {{ printf "%s/post_verify/third_party_auth/callback?provider=oidc" $f.contentUrl | quote }}
+            {{- end }}
             {{- with include "firefox-sync.fxaCaEnv" . }}{{ . | nindent 12 }}{{ end }}
           ports:
             - name: http

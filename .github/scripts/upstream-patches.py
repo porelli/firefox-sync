@@ -22,6 +22,11 @@ error, exit 1. Then:
 plan decides only (for the reuse of images and the rebuilds), apply also patches the
 checkout (git apply; a depth-1 checkout has no blobs for a 3-way merge).
 
+Stacked pull requests: an entry whose base is the sha of another entry of the same repo and
+component (a pull request on top of that one's branch) gets only its own commits,
+base...sha, after that entry; parse requires that entry before it in the list. Its files
+are then not compared with the pull request's (changed_files counts both).
+
 Ports: an entry with `ports: <dir>` (a directory of this repository) may hold
 <dir>/<release-tag>.diff, the same change made by hand for a release the pull request does not
 apply to (e.g. code moved between the release and the pull request's base). Building that
@@ -183,7 +188,18 @@ def parse(text):
     ids = [e["id"] for e in entries]
     if len(ids) != len(set(ids)):
         raise ValueError("ids must be unique")
+    for n, e in enumerate(entries, 1):
+        later = [o["id"] for o in entries[n:] if _stacks(e, o)]
+        if later:
+            raise ValueError(f"entry {n} ({e['id']}): base is the sha of {later[0]}, stacked on it: "
+                             f"list {later[0]} first, it is applied first")
     return entries
+
+
+def _stacks(entry, other):
+    """Whether entry is stacked on other: its base is other's sha (same repo and component)."""
+    return (other is not entry and entry["base"] == other["sha"] and entry["repo"] == other["repo"]
+            and entry["component"] == other["component"])
 
 
 def pinned(entry):
@@ -422,8 +438,10 @@ def apply_patch(entry, pull, gh, checkout, released=False, tag=None, root=None):
             base, sha = pinned(entry)
             raise Fail(f"{name}: no changes between {base[:7]} and {sha[:7]}")
     files = len(re.findall(r"^diff --git ", diff, re.M))
-    # a port is made by hand for the release: its files are not the pull request's
-    if not entry.get("port") and pinned(entry)[1] == pull["head"]["sha"] and pull.get("changed_files") not in (None, files):
+    # a port is made by hand for the release: its files are not the pull request's; stacked
+    # on another entry, the pull request's files are those of both
+    if not entry.get("port") and not (entry.get("stacked_on") and not entry.get("pin")) \
+            and pinned(entry)[1] == pull["head"]["sha"] and pull.get("changed_files") not in (None, files):
         raise Fail(f"{name}: {files} files changed since base {pinned(entry)[0][:7]}, the pull request "
                    f"changes {pull['changed_files']}: retargeted or rebased? Review it and pin base and sha again")
     with tempfile.NamedTemporaryFile("w", suffix=".diff", delete=False) as f:
@@ -499,6 +517,9 @@ def run(entries, component, tag, gh, checkout=None, log=print, root=None):
     result = {"applied": [], "obsolete": [], "notices": [], "warnings": [], "rows": []}
     root = root or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
     chosen = [with_pin(with_port(e, tag, root), tag) for e in entries if e["component"] == component]
+    # stacked on an entry before it (see parse): only its own commits, after that entry's
+    chosen = [next((dict(e, stacked_on=o["id"]) for o in chosen[:i] if _stacks(e, o)), e)
+              for i, e in enumerate(chosen)]
     decisions = []
     errors = []
     for entry in chosen:

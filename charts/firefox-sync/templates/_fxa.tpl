@@ -105,6 +105,15 @@ fxa.oauthServerUrl and fxa.emailDomain are ignored then), else Mozilla's of the 
 {{- end }}
 
 {{/*
+fxa.sso.oidc as JSON while the self-hosted accounts and it are on, else {}: the OpenID Connect
+provider of FXA_SSO_OIDC_* (docs/accounts.md#your-own-openid-connect-provider)
+*/}}
+{{- define "firefox-sync.fxaOidc" -}}
+{{- $oidc := ((.Values.fxa.sso | default dict).oidc | default dict) }}
+{{- if and .Values.fxa.enabled $oidc.enabled }}{{ toJson $oidc }}{{ else }}{}{{ end }}
+{{- end }}
+
+{{/*
 FXA_SIGNUP_ALLOWLIST: fxa.signupAllowlist, a list joined by commas or a string as it is (the
 value of the env var, not an env entry)
 */}}

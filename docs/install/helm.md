@@ -135,7 +135,7 @@ kubectl get secret ffs-firefox-sync -o json \
   | jq '{apiVersion, kind, type, data, metadata: (.metadata | {name, labels, annotations})}' > ffs-secret.json
 ```
 
-The optional secrets of the admin UI come from the values alone: `smtp.password`, `admin.oidc.clientSecret`, `admin.metricsToken` and `admin.notify`, and with the accounts `fxa.accessDbPassword`. The chart writes them into the Secret on every install and upgrade (`FXA_SMTP_PASS`, `ADMIN_OIDC_CLIENT_SECRET`, `ADMIN_METRICS_TOKEN`, `ADMIN_NOTIFY`, `FXA_ACCESS_DB_PASSWORD`). An empty value turns that feature off, whatever was put into the Secret by hand.
+The optional secrets of the admin UI come from the values alone: `smtp.password`, `admin.oidc.clientSecret`, `admin.metricsToken` and `admin.notify`, and with the accounts `fxa.accessDbPassword` and, while `fxa.sso.oidc.enabled` is on, `fxa.sso.oidc.clientSecret`. The chart writes them into the Secret on every install and upgrade (`FXA_SMTP_PASS`, `ADMIN_OIDC_CLIENT_SECRET`, `ADMIN_METRICS_TOKEN`, `ADMIN_NOTIFY`, `FXA_ACCESS_DB_PASSWORD`, `FXA_SSO_OIDC_CLIENT_SECRET`). An empty value turns that feature off, whatever was put into the Secret by hand.
 
 With `admin.passwordSignIn: false` the Secret has no `ADMIN_PASSWORD`: none is generated, and one kept from before is removed at the next upgrade ([Signing in](../admin/signing-in.md#ways-to-sign-in)).
 
@@ -167,8 +167,9 @@ Its keys:
 | `FXA_MYSQL_POLICY_PASSWORD` | `fxa.enabled`, your own accounts database server, a non-empty `fxa.database.external.policyUser` | that user's password. The chart never generates it |
 | `FXA_DB_BOOTSTRAP_PASSWORD` | `fxa.enabled`, your own accounts database server, a non-empty `fxa.database.external.bootstrap.user` | that account's password, as `SYNC_DB_BOOTSTRAP_PASSWORD` |
 | `ADMIN_FXA_CLIENT_SECRET` | optional | leave it out: see [Sign in with the accounts](#sign-in-with-the-accounts) |
+| `FXA_SSO_OIDC_CLIENT_SECRET` | optional, `fxa.sso.oidc.enabled` | the client secret at [your own OpenID Connect provider](../accounts.md#your-own-openid-connect-provider). Missing or empty: a public client |
 
-With `existingSecret`, the chart does not read the values of those optional secrets (`smtp.password`, `admin.oidc.clientSecret`, `admin.metricsToken`, `admin.notify`, `fxa.adminClientSecret`), nor `admin.password`. With `fxa.enabled`, or a bootstrap account of your own server, an install or upgrade whose `existingSecret` lacks one of the accounts' keys or the bootstrap account's password is refused, with the missing keys named.
+With `existingSecret`, the chart does not read the values of those optional secrets (`smtp.password`, `admin.oidc.clientSecret`, `admin.metricsToken`, `admin.notify`, `fxa.adminClientSecret`, `fxa.sso.oidc.clientSecret`), nor `admin.password`. With `fxa.enabled`, or a bootstrap account of your own server, an install or upgrade whose `existingSecret` lacks one of the accounts' keys or the bootstrap account's password is refused, with the missing keys named.
 
 For MariaDB or MySQL, for example:
 

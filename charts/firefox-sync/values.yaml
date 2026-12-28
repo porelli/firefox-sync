@@ -93,6 +93,22 @@ fxa:
     # account that has a password, which FxA would do by email alone) or allow
     # (docs/accounts.md#third-party-sign-in)
     linkExisting: refuse
+    # FXA_SSO_OIDC_*: sign-in with your own OpenID Connect provider (Keycloak, Authentik...),
+    # "Continue with <name>" on the accounts pages. Accounts are linked by the email the
+    # provider says is verified: read docs/accounts.md#your-own-openid-connect-provider first.
+    # Register the redirect URI <fxa.contentUrl>/post_verify/third_party_auth/callback?provider=oidc
+    oidc:
+      enabled: false
+      # the button's name, e.g. Example SSO (empty: "single sign-on")
+      name: ""
+      # https, exactly as in its id_tokens; the token endpoint and keys come from its discovery
+      issuer: ""
+      # authorization_endpoint of its discovery document
+      authorizationEndpoint: ""
+      clientId: ""
+      # FXA_SSO_OIDC_CLIENT_SECRET, into the Secret as the values say (see existingSecret);
+      # empty: a public client
+      clientSecret: ""
   # FXA_ACCOUNT_EVENTS: true records the security history of every account (sign-ins, password,
   # 2-step and recovery key changes) with the IP address of each (docs/accounts.md#security-history)
   accountEvents: false
@@ -397,7 +413,7 @@ database:
 # FXA_CONTENT_SESSION_SECRET, FXA_REDIS_PASSWORD (the chart's own, not in .env) (an upgrade
 # that turns the accounts on fails while one is missing), FXA_MYSQL_POLICY_PASSWORD with your
 # own accounts server, and optionally ADMIN_FXA_CLIENT_SECRET (fxa.adminClientSecret ignored
-# then).
+# then) and FXA_SSO_OIDC_CLIENT_SECRET (fxa.sso.oidc.clientSecret ignored then).
 # Without existingSecret those optional ones are managed by the values alone: written into the
 # chart's Secret on every install and upgrade, an empty value is an empty key (the feature
 # off), whatever was set in the Secret by hand. Manage them out of band with existingSecret.

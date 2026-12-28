@@ -15,7 +15,11 @@
 #   pr             the pull request number
 #   head_repo      the repository of the pull request's branch (owner/name): another one fails
 #   base           the full sha of the commit the reviewed changes start from, the merge base
-#                  of the pull request with its target branch
+#                  of the pull request with its target branch. A pull request opened on top
+#                  of another one of this list (stacked: its commits after that one's): that
+#                  entry's sha, the entry listed before it (same repo and component), so only
+#                  its own commits are applied, after that entry's; GitHub's changed_files
+#                  counts both, so the files are not compared
 #   sha            the full head commit that was reviewed: exactly the changes base...sha are
 #                  applied, never newer commits of the pull request. It must be in the pull
 #                  request's history and base an ancestor of it, else the build fails
@@ -143,3 +147,28 @@
     upstream fix ... mozilla/fxa#22130" and "Mozilla's own images up to v1.350.0 at least show
     both buttons", and drop the "Our accounts images carry mozilla/fxa#22130" comment of
     compose/fxa.yml (keep GOOGLE_AUTH_ENABLED and APPLE_AUTH_ENABLED). Remove the ports directory.
+
+# Stacked on fxa-third-party-auth-flags (its pull request is opened on top of #22130's branch):
+# base is #22130's sha, so only the OIDC commit is applied, after that entry. Release v1.350.0
+# takes the port: it has neither the zod DTOs (libs/accounts/dto) nor isEmailStrict of main, so
+# the route's Joi payload takes codeVerifier and iss and the email is checked with
+# validators.email() as at signup there; the oidc flow binds its state and code to the tab
+# (a nonce and the PKCE code_verifier).
+- id: fxa-generic-oidc-provider
+  repo: mozilla/fxa
+  pr: 22141
+  head_repo: porelli/fxa
+  base: a4247bc5981ece3cd850d6673d9dd5bdbc735e56
+  sha: f292b83d038d00f31c7dc31c0d216ed8c13dff2e
+  component: fxa-mono
+  ports: upstream-patches/fxa-generic-oidc-provider
+  why: >-
+    feat(auth, settings, content-server, admin): add generic OIDC sign-in. Self-hosted, the
+    accounts can't use Mozilla's Google or Apple clients; with this they sign in with the
+    deployment's own OpenID Connect provider (Keycloak, Authentik...), "Continue with <name>",
+    off unless FXA_SSO_OIDC_ENABLED (fxa.sso.oidc.enabled) turns it on.
+  when_released: >-
+    In docs/accounts.md#your-own-openid-connect-provider and docs/reference/images.md#upstream-patches
+    say the release instead of "our accounts images carry mozilla/fxa#22141" (Mozilla's images
+    from that release on have it too), and drop "Our accounts images carry mozilla/fxa#22141"
+    from compose/fxa.yml's comment (keep the OIDC_AUTH_* settings). Remove the ports directory.

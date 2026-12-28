@@ -450,6 +450,20 @@ spec:
               value: "0"
             - name: LOG_LEVEL
               value: {{ $f.logLevel | quote }}
+            {{- with include "firefox-sync.fxaOidc" . | fromJson }}
+            # sign-in with your own OpenID Connect provider (fxa.sso.oidc): compose's
+            - name: OIDC_AUTH_ENABLED
+              value: "true"
+            - name: OIDC_AUTH_NAME
+              value: {{ .name | default "" | quote }}
+            - name: OIDC_AUTH_ISSUER
+              value: {{ .issuer | default "" | quote }}
+            - name: OIDC_AUTH_CLIENT_ID
+              value: {{ .clientId | default "" | quote }}
+            {{- include "firefox-sync.secretEnv" (dict "root" $ "name" "OIDC_AUTH_CLIENT_SECRET" "key" "FXA_SSO_OIDC_CLIENT_SECRET" "optional" true) | nindent 12 }}
+            - name: OIDC_AUTH_REDIRECT_URI
+              value: {{ printf "%s/post_verify/third_party_auth/callback?provider=oidc" $f.contentUrl | quote }}
+            {{- end }}
             {{- with include "firefox-sync.fxaCaEnv" . }}{{ . | nindent 12 }}{{ end }}
           ports:
             - name: http

@@ -692,6 +692,12 @@ there is empty here, the feature off (existingSecret to manage them out of band)
 {{- $_ := unset $data "ADMIN_FXA_CLIENT_SECRET" }}
 {{- $_ := unset $data "FXA_ACCESS_DB_PASSWORD" }}
 {{- end }}
+{{- /* the OpenID Connect provider's client secret only while it is on */ -}}
+{{- with include "firefox-sync.fxaOidc" . | fromJson }}
+{{- $_ := set $data "FXA_SSO_OIDC_CLIENT_SECRET" (.clientSecret | default "" | toString | b64enc) }}
+{{- else }}
+{{- $_ := unset $data "FXA_SSO_OIDC_CLIENT_SECRET" }}
+{{- end }}
 {{- $_ := set $ "ffsSecretData" $data }}
 {{- end }}
 {{- toJson (get $ "ffsSecretData") }}

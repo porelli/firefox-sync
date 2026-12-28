@@ -1,0 +1,4475 @@
+diff --git a/libs/accounts/email-renderer/src/templates/postAddLinkedAccount/index.mjml b/libs/accounts/email-renderer/src/templates/postAddLinkedAccount/index.mjml
+index 300099a272..58b01ee6c1 100644
+--- a/libs/accounts/email-renderer/src/templates/postAddLinkedAccount/index.mjml
++++ b/libs/accounts/email-renderer/src/templates/postAddLinkedAccount/index.mjml
+@@ -5,7 +5,7 @@
+ <mj-section>
+   <mj-column>
+     <mj-text css-class="text-header">
+-      <span data-l10n-id="postAddLinkedAccount-title-2" data-l10n-args="<%= JSON.stringify({providerName}) %>">Your <%- providerName %> account has been linked to your Mozilla account</span>
++      <span data-l10n-id="postAddLinkedAccount-title-2" data-l10n-args="<%= JSON.stringify({providerName}) %>">Your <%= providerName %> account has been linked to your Mozilla account</span>
+     </mj-text>
+   </mj-column>
+ </mj-section>
+diff --git a/libs/shared/db/mysql/legacy/src/lib/models/auth/linked-account.ts b/libs/shared/db/mysql/legacy/src/lib/models/auth/linked-account.ts
+index 8ea5c6298b..dcfbf3518b 100644
+--- a/libs/shared/db/mysql/legacy/src/lib/models/auth/linked-account.ts
++++ b/libs/shared/db/mysql/legacy/src/lib/models/auth/linked-account.ts
+@@ -9,12 +9,15 @@ export const PROVIDER = {
+   __fxa__unmapped: 0,
+   google: 1,
+   apple: 2,
++  oidc: 3,
+ } as const;
+ export type Provider = keyof typeof PROVIDER;
+ export const PROVIDER_NAME = {
+   __fxa__unmapped: 'Unknown',
+   google: 'Google',
+   apple: 'Apple',
++  // A deployment's own provider: its configured name replaces this one
++  oidc: 'OpenID Connect',
+ } as const;
+ 
+ export class LinkedAccount extends BaseAuthModel {
+diff --git a/packages/fxa-admin-panel/src/components/PageAccountSearch/Account/index.test.tsx b/packages/fxa-admin-panel/src/components/PageAccountSearch/Account/index.test.tsx
+index 7198f5f5a0..3703b46043 100644
+--- a/packages/fxa-admin-panel/src/components/PageAccountSearch/Account/index.test.tsx
++++ b/packages/fxa-admin-panel/src/components/PageAccountSearch/Account/index.test.tsx
+@@ -516,6 +516,91 @@ it('does not record the event or clear when no passkey was removed', async () =>
+   }
+ });
+ 
++describe('unlinking a linked account', () => {
++  const linkedAccounts = [
++    {
++      uid: accountResponse.uid,
++      authAt: 1589467100316,
++      providerId: 3,
++      enabled: true,
++    },
++  ];
++  let confirmSpy: jest.SpyInstance;
++  let alertSpy: jest.SpyInstance;
++
++  beforeEach(() => {
++    confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true);
++    alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
++  });
++
++  afterEach(() => {
++    confirmSpy.mockRestore();
++    alertSpy.mockRestore();
++  });
++
++  it('unlinks the provider of the row', async () => {
++    (adminApi.unlinkAccount as jest.Mock).mockResolvedValue(true);
++    const onCleared = jest.fn();
++    const user = userEvent.setup();
++    render(<Account {...{ ...accountResponse, onCleared, linkedAccounts }} />);
++
++    await user.click(screen.getByRole('button', { name: 'Unlink' }));
++
++    await waitFor(() => {
++      expect(adminApi.unlinkAccount).toHaveBeenCalledWith(
++        accountResponse.uid,
++        3
++      );
++      expect(alertSpy).toHaveBeenCalledWith(
++        'The linked account has been removed.'
++      );
++      expect(onCleared).toHaveBeenCalled();
++    });
++  });
++
++  it('renders a row per link without duplicate keys', () => {
++    const consoleErrorSpy = jest
++      .spyOn(console, 'error')
++      .mockImplementation(() => {});
++    try {
++      render(
++        <Account
++          {...{
++            ...accountResponse,
++            onCleared: jest.fn(),
++            linkedAccounts: [
++              { ...linkedAccounts[0], providerId: 1 },
++              ...linkedAccounts,
++              { ...linkedAccounts[0], authAt: 1589467200316 },
++            ],
++          }}
++        />
++      );
++
++      expect(screen.getAllByRole('button', { name: 'Unlink' })).toHaveLength(3);
++      expect(JSON.stringify(consoleErrorSpy.mock.calls)).not.toContain(
++        'same key'
++      );
++    } finally {
++      consoleErrorSpy.mockRestore();
++    }
++  });
++
++  it('says so when no linked account was removed', async () => {
++    (adminApi.unlinkAccount as jest.Mock).mockResolvedValue(false);
++    const onCleared = jest.fn();
++    const user = userEvent.setup();
++    render(<Account {...{ ...accountResponse, onCleared, linkedAccounts }} />);
++
++    await user.click(screen.getByRole('button', { name: 'Unlink' }));
++
++    await waitFor(() => {
++      expect(alertSpy).toHaveBeenCalledWith('No linked account was removed.');
++    });
++    expect(onCleared).not.toHaveBeenCalled();
++  });
++});
++
+ it('targets the clicked passkey by its own credentialId with multiple passkeys', async () => {
+   const allowSpy = jest
+     .spyOn(AdminPanelGuard.prototype, 'allow')
+diff --git a/packages/fxa-admin-panel/src/components/PageAccountSearch/Account/index.tsx b/packages/fxa-admin-panel/src/components/PageAccountSearch/Account/index.tsx
+index 68a25a5fff..2b1d241d5c 100644
+--- a/packages/fxa-admin-panel/src/components/PageAccountSearch/Account/index.tsx
++++ b/packages/fxa-admin-panel/src/components/PageAccountSearch/Account/index.tsx
+@@ -68,7 +68,10 @@ export const LinkedAccount = ({
+       return;
+     }
+     try {
+-      await adminApi.unlinkAccount(uid);
++      if (!(await adminApi.unlinkAccount(uid, providerId))) {
++        window.alert('No linked account was removed.');
++        return;
++      }
+       window.alert('The linked account has been removed.');
+       onCleared();
+     } catch {
+@@ -679,7 +682,8 @@ export const Account = ({
+           <TableXHeaders rowHeaders={['Event', 'Timestamp', 'Action']}>
+             {linkedAccounts.map((linkedAccount: LinkedAccountType) => (
+               <LinkedAccount
+-                key={linkedAccount.uid}
++                // every row has the account's uid; one per provider and link
++                key={`${linkedAccount.providerId}-${linkedAccount.authAt}`}
+                 {...{
+                   uid,
+                   providerId: linkedAccount.providerId!,
+diff --git a/packages/fxa-admin-panel/src/lib/api.ts b/packages/fxa-admin-panel/src/lib/api.ts
+index 887151d80e..7a10ac3587 100644
+--- a/packages/fxa-admin-panel/src/lib/api.ts
++++ b/packages/fxa-admin-panel/src/lib/api.ts
+@@ -168,10 +168,10 @@ export const adminApi = {
+     });
+   },
+ 
+-  unlinkAccount(uid: string): Promise<boolean> {
++  unlinkAccount(uid: string, providerId: number): Promise<boolean> {
+     return apiFetch('/api/account/unlink', {
+       method: 'POST',
+-      body: JSON.stringify({ uid }),
++      body: JSON.stringify({ uid, providerId }),
+     });
+   },
+ 
+diff --git a/packages/fxa-admin-server/src/dto.ts b/packages/fxa-admin-server/src/dto.ts
+index 9e7f1aad0b..e3e336f113 100644
+--- a/packages/fxa-admin-server/src/dto.ts
++++ b/packages/fxa-admin-server/src/dto.ts
+@@ -38,6 +38,7 @@ export enum ProviderId {
+   unmapped = 'unmapped',
+   GOOGLE = 'GOOGLE',
+   APPLE = 'APPLE',
++  OIDC = 'OIDC',
+ }
+ 
+ export interface RelyingPartyUpdateDto {
+diff --git a/packages/fxa-admin-server/src/rest/account/account.controller.spec.ts b/packages/fxa-admin-server/src/rest/account/account.controller.spec.ts
+index 2c45d3817d..3108b5760a 100644
+--- a/packages/fxa-admin-server/src/rest/account/account.controller.spec.ts
++++ b/packages/fxa-admin-server/src/rest/account/account.controller.spec.ts
+@@ -698,6 +698,50 @@ describe('AccountController', () => {
+     });
+   });
+ 
++  describe('unlinkAccount', () => {
++    let linkedAccountQuery: { delete: jest.Mock; where: jest.Mock };
++
++    beforeEach(() => {
++      linkedAccountQuery = {
++        delete: jest.fn().mockReturnThis(),
++        where: jest.fn().mockResolvedValue(1),
++      };
++      (db as any).linkedAccounts = {
++        query: jest.fn().mockReturnValue(linkedAccountQuery),
++      };
++    });
++
++    it.each([1, 2, 3])(
++      'deletes the link of provider %i',
++      async (providerId) => {
++        expect(
++          await controller.unlinkAccount(MOCK_UID, providerId, MOCK_USER)
++        ).toBe(true);
++        expect(linkedAccountQuery.where).toHaveBeenCalledWith({
++          uid: expect.any(Buffer),
++          providerId,
++        });
++      }
++    );
++
++    it('returns false when there was no such link', async () => {
++      linkedAccountQuery.where.mockResolvedValue(0);
++      expect(await controller.unlinkAccount(MOCK_UID, 3, MOCK_USER)).toBe(
++        false
++      );
++    });
++
++    it.each([undefined, 0, 4, '1'])(
++      'refuses the provider %p',
++      async (providerId) => {
++        await expect(
++          controller.unlinkAccount(MOCK_UID, providerId as any, MOCK_USER)
++        ).rejects.toThrow('Unknown linked account provider');
++        expect(linkedAccountQuery.delete).not.toHaveBeenCalled();
++      }
++    );
++  });
++
+   describe('enableAccount', () => {
+     it('clears disabledAt on the account', async () => {
+       givenAccountUpdated(1);
+diff --git a/packages/fxa-admin-server/src/rest/account/account.controller.ts b/packages/fxa-admin-server/src/rest/account/account.controller.ts
+index de28959017..df6906b9f0 100644
+--- a/packages/fxa-admin-server/src/rest/account/account.controller.ts
++++ b/packages/fxa-admin-server/src/rest/account/account.controller.ts
+@@ -64,6 +64,7 @@ import {
+ } from '../../event-logging/event-logging.service';
+ import { AccountEvent as AccountEventType } from '../model/account-events.model';
+ import { BounceType, BounceSubType } from '../model/email-bounces.model';
++import { ProviderId } from '../model/linked-account.model';
+ import { BasketService } from '../../newsletters/basket.service';
+ import { FidoMdsService } from '../../backend/fido-mds.service';
+ import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
+@@ -620,14 +621,22 @@ export class AccountController {
+   @Post('unlink')
+   public async unlinkAccount(
+     @Body('uid') uid: string,
++    @Body('providerId') providerId: number,
+     @CurrentUser() user: string
+   ) {
++    if (
++      ![ProviderId.GOOGLE, ProviderId.APPLE, ProviderId.OIDC].includes(
++        providerId
++      )
++    ) {
++      throw new BadRequestException('Unknown linked account provider');
++    }
+     const result = await this.db.linkedAccounts
+       .query()
+       .delete()
+       .where({
+         uid: uuidTransformer.to(uid),
+-        providerId: 1,
++        providerId,
+       });
+     return !!result;
+   }
+diff --git a/packages/fxa-admin-server/src/rest/model/linked-account.model.ts b/packages/fxa-admin-server/src/rest/model/linked-account.model.ts
+index 9878e80b87..2eca974dce 100644
+--- a/packages/fxa-admin-server/src/rest/model/linked-account.model.ts
++++ b/packages/fxa-admin-server/src/rest/model/linked-account.model.ts
+@@ -6,6 +6,7 @@ export enum ProviderId {
+   unmapped,
+   GOOGLE,
+   APPLE,
++  OIDC,
+ }
+ 
+ export class LinkedAccount {
+diff --git a/packages/fxa-auth-client/lib/client.ts b/packages/fxa-auth-client/lib/client.ts
+index a5257bcc25..b3152c3868 100644
+--- a/packages/fxa-auth-client/lib/client.ts
++++ b/packages/fxa-auth-client/lib/client.ts
+@@ -28,6 +28,7 @@ enum tokenType {
+ export enum AUTH_PROVIDER {
+   GOOGLE = 'google',
+   APPLE = 'apple',
++  OIDC = 'oidc',
+ }
+ 
+ export type BoolString = 'true' | 'false' | 'yes' | 'no';
+@@ -1308,12 +1309,17 @@ export default class AuthClient {
+     );
+   }
+ 
++  /**
++   * `options` are the oidc provider's: the PKCE `codeVerifier` of the flow,
++   * and the authorization response's `iss` (RFC 9207) when there is one.
++   */
+   async verifyAccountThirdParty(
+     code: string,
+     provider: AUTH_PROVIDER = AUTH_PROVIDER.GOOGLE,
+     service: string | undefined,
+     metricsContext: MetricsContext | undefined,
+-    headers?: Headers
++    headers?: Headers,
++    options: { codeVerifier?: string; iss?: string } = {}
+   ): Promise<{
+     uid: hexstring;
+     sessionToken: hexstring;
+@@ -1327,6 +1333,8 @@ export default class AuthClient {
+       provider,
+       service,
+       metricsContext,
++      ...(options.codeVerifier ? { codeVerifier: options.codeVerifier } : {}),
++      ...(options.iss ? { iss: options.iss } : {}),
+     };
+     return await this.request(
+       'POST',
+@@ -1348,6 +1356,10 @@ export default class AuthClient {
+         provider = AUTH_PROVIDER.APPLE;
+         break;
+       }
++      case 3: {
++        provider = AUTH_PROVIDER.OIDC;
++        break;
++      }
+       default: {
+         provider = AUTH_PROVIDER.GOOGLE;
+       }
+diff --git a/packages/fxa-auth-server/config/index.spec.ts b/packages/fxa-auth-server/config/index.spec.ts
+index 954ae11713..0cbaf5d6cc 100644
+--- a/packages/fxa-auth-server/config/index.spec.ts
++++ b/packages/fxa-auth-server/config/index.spec.ts
+@@ -132,6 +132,235 @@ describe('Config', () => {
+     });
+   });
+ 
++  describe('OIDC_AUTH_*', () => {
++    let originalEnv: Record<string, string | undefined>;
++
++    function mockEnv(key: string, value: string | undefined) {
++      if (!(key in originalEnv)) {
++        originalEnv[key] = process.env[key];
++      }
++      if (value === undefined) {
++        delete process.env[key];
++      } else {
++        process.env[key] = value;
++      }
++    }
++
++    // Loads the config with only the given OIDC_AUTH_* variables set
++    function loadConfig(env: Record<string, string>) {
++      for (const key of Object.keys(process.env)) {
++        if (key.startsWith('OIDC_AUTH_')) {
++          mockEnv(key, undefined);
++        }
++      }
++      for (const [key, value] of Object.entries(env)) {
++        mockEnv(key, value);
++      }
++      return require('./index').config;
++    }
++
++    beforeEach(() => {
++      originalEnv = {};
++      jest.resetModules();
++      mockEnv('NODE_ENV', 'test');
++      mockEnv('CONFIG_FILES', undefined);
++    });
++
++    afterEach(() => {
++      for (const key in originalEnv) {
++        if (originalEnv[key] === undefined) {
++          delete process.env[key];
++        } else {
++          process.env[key] = originalEnv[key];
++        }
++      }
++    });
++
++    it('is off by default', () => {
++      expect(loadConfig({}).get('oidcAuthConfig.enabled')).toBe(false);
++    });
++
++    it.each(['', '0', 'false', 'FALSE', ' False ', 'no', 'No', 'off', 'OFF'])(
++      'is off with OIDC_AUTH_ENABLED=%j',
++      (value) => {
++        expect(
++          loadConfig({ OIDC_AUTH_ENABLED: value }).get('oidcAuthConfig.enabled')
++        ).toBe(false);
++      }
++    );
++
++    it.each(['true', 'TRUE', '1', 'yes', 'on'])(
++      'is on with OIDC_AUTH_ENABLED=%j',
++      (value) => {
++        expect(
++          loadConfig({
++            OIDC_AUTH_ENABLED: value,
++            OIDC_AUTH_ISSUER: 'https://sso.example.org/realms/fxa',
++            OIDC_AUTH_CLIENT_ID: 'fxa',
++          }).get('oidcAuthConfig.enabled')
++        ).toBe(true);
++      }
++    );
++
++    describe('when enabled', () => {
++      const enabled = {
++        OIDC_AUTH_ENABLED: 'true',
++        OIDC_AUTH_ISSUER: 'https://sso.example.org/realms/fxa',
++        OIDC_AUTH_CLIENT_ID: 'fxa',
++      };
++
++      it.each([
++        ['OIDC_AUTH_ISSUER', 'oidcAuthConfig.issuer', ''],
++        ['OIDC_AUTH_ISSUER', 'oidcAuthConfig.issuer', '  '],
++        ['OIDC_AUTH_CLIENT_ID', 'oidcAuthConfig.clientId', ''],
++        ['OIDC_AUTH_CLIENT_ID', 'oidcAuthConfig.clientId', '  '],
++      ])('refuses %s=%j', (variable, key, value) => {
++        expect(() => loadConfig({ ...enabled, [variable]: value })).toThrow(
++          `Config '${key}' must be set when oidcAuthConfig.enabled is on`
++        );
++      });
++
++      it.each([
++        ' https://sso.example.org/realms/fxa',
++        'https://sso.example.org/realms/fxa ',
++        'https://sso.example.org/realms/fxa/\n',
++      ])('refuses the issuer %j, with surrounding whitespace', (issuer) => {
++        expect(() =>
++          loadConfig({ ...enabled, OIDC_AUTH_ISSUER: issuer })
++        ).toThrow(
++          "Config 'oidcAuthConfig.issuer' may not have leading or trailing whitespace"
++        );
++      });
++
++      it("doesn't need an issuer or a client id when OIDC_AUTH_ENABLED is off", () => {
++        expect(() => loadConfig({ OIDC_AUTH_ENABLED: 'off' })).not.toThrow();
++      });
++
++      it.each([
++        ['OIDC_AUTH_ISSUER', 'oidcAuthConfig.issuer'],
++        ['OIDC_AUTH_TOKEN_ENDPOINT', 'oidcAuthConfig.tokenEndpoint'],
++        ['OIDC_AUTH_JWKS_URI', 'oidcAuthConfig.jwksUri'],
++      ])(
++        'refuses a %s with a user name or password, without repeating it',
++        (variable, key) => {
++          for (const url of [
++            'https://user:secret-pw@sso.example.org/x',
++            'https://secret-user@sso.example.org/x',
++          ]) {
++            let thrown: any;
++            try {
++              loadConfig({ ...enabled, [variable]: url });
++            } catch (err) {
++              thrown = err;
++            }
++            expect(thrown?.message).toContain(
++              `Config '${key}' must be an https URL without a user name or password`
++            );
++            expect(thrown.message).not.toContain('secret');
++          }
++        }
++      );
++
++      it.each([
++        ['OIDC_AUTH_ISSUER', 'oidcAuthConfig.issuer'],
++        ['OIDC_AUTH_TOKEN_ENDPOINT', 'oidcAuthConfig.tokenEndpoint'],
++        ['OIDC_AUTH_JWKS_URI', 'oidcAuthConfig.jwksUri'],
++      ])('refuses an http %s outside dev', (variable, key) => {
++        expect(() =>
++          loadConfig({ ...enabled, [variable]: 'http://sso.example.org/x' })
++        ).toThrow(`Config '${key}' must be an https URL`);
++      });
++
++      it.each([
++        'https://sso.example.org/realms/fxa',
++        'http://localhost:8080/realms/fxa',
++        'http://127.0.0.1:8080/realms/fxa',
++      ])('accepts the issuer %s', (issuer) => {
++        expect(
++          loadConfig({ ...enabled, OIDC_AUTH_ISSUER: issuer }).get(
++            'oidcAuthConfig.issuer'
++          )
++        ).toBe(issuer);
++      });
++
++      it('accepts an http issuer with NODE_ENV=dev', () => {
++        mockEnv('NODE_ENV', 'dev');
++        expect(() =>
++          loadConfig({
++            ...enabled,
++            OIDC_AUTH_ISSUER: 'http://sso.example.org/realms/fxa',
++          })
++        ).not.toThrow();
++      });
++
++      it("doesn't check the URLs when OIDC_AUTH_ENABLED is off", () => {
++        expect(() =>
++          loadConfig({
++            OIDC_AUTH_ENABLED: 'off',
++            OIDC_AUTH_ISSUER: 'http://sso.example.org/realms/fxa',
++          })
++        ).not.toThrow();
++      });
++
++      it('refuses an http issuer on a *.localhost name', () => {
++        expect(() =>
++          loadConfig({
++            ...enabled,
++            OIDC_AUTH_ISSUER: 'http://sso.localhost/realms/fxa',
++          })
++        ).toThrow(`Config 'oidcAuthConfig.issuer' must be an https URL`);
++      });
++
++      it.each(['RS256', 'RS256,ES256', 'ES256, EdDSA', ''])(
++        'accepts OIDC_AUTH_ID_TOKEN_SIGNING_ALGS=%j',
++        (algs) => {
++          expect(() =>
++            loadConfig({ ...enabled, OIDC_AUTH_ID_TOKEN_SIGNING_ALGS: algs })
++          ).not.toThrow();
++        }
++      );
++
++      it.each([
++        ['HS256', 'HS256'],
++        ['RS256, HS256', 'HS256'],
++        ['none', 'none'],
++        ['RS265', 'RS265'],
++      ])('refuses OIDC_AUTH_ID_TOKEN_SIGNING_ALGS=%j', (algs, unusable) => {
++        expect(() =>
++          loadConfig({ ...enabled, OIDC_AUTH_ID_TOKEN_SIGNING_ALGS: algs })
++        ).toThrow(
++          new RegExp(
++            `Config 'oidcAuthConfig.idTokenSigningAlgs' may only list .*, not ${unusable}$`
++          )
++        );
++      });
++
++      it("doesn't check the algorithms when OIDC_AUTH_ENABLED is off", () => {
++        expect(() =>
++          loadConfig({
++            OIDC_AUTH_ENABLED: 'off',
++            OIDC_AUTH_ID_TOKEN_SIGNING_ALGS: 'HS256',
++          })
++        ).not.toThrow();
++      });
++    });
++
++    it.each(['Bad <b>', 'A & B', 'Say "hi"', 'Line\nbreak'])(
++      'refuses the name %j',
++      (name) => {
++        expect(() => loadConfig({ OIDC_AUTH_NAME: name })).toThrow(
++          /oidcAuthConfig\.name: must be plain text/
++        );
++      }
++    );
++
++    it('accepts a plain name', () => {
++      expect(
++        loadConfig({ OIDC_AUTH_NAME: 'Example SSO' }).get('oidcAuthConfig.name')
++      ).toBe('Example SSO');
++    });
++  });
++
+   describe('rate limit rules', () => {
+     // The shipped rules file is otherwise only parsed at server boot, so a typo
+     // here surfaces as a deploy-time crash rather than a failing test.
+diff --git a/packages/fxa-auth-server/config/index.ts b/packages/fxa-auth-server/config/index.ts
+index 17bbec6136..e70803b1c9 100644
+--- a/packages/fxa-auth-server/config/index.ts
++++ b/packages/fxa-auth-server/config/index.ts
+@@ -10,6 +10,12 @@ import path from 'path';
+ import url from 'url';
+ 
+ import { makeConvictMySQLConfig as makeMySQLConfig } from '@fxa/shared/db/mysql/core';
++import {
++  configuredOidcAlgs,
++  isAllowedOidcUrl,
++  isPlainProviderName,
++  OIDC_ASYMMETRIC_ALGS,
++} from '../lib/routes/utils/oidc';
+ 
+ const DEFAULT_SUPPORTED_LANGUAGES = require('./supportedLanguages');
+ const ONE_DAY = 1000 * 60 * 60 * 24;
+@@ -18,6 +24,20 @@ const FIVE_MINUTES = 1000 * 60 * 5;
+ convict.addFormats(require('convict-format-with-moment'));
+ convict.addFormats(require('convict-format-with-validator'));
+ 
++// A lenient on/off switch, read the same way as the content server's "switch"
++// format: '', '0', 'false', 'no' and 'off' (any case) turn it off, any other
++// value turns it on. Convict's Boolean only treats 'false' as off.
++convict.addFormat({
++  name: 'switch',
++  validate: (value: unknown) => {
++    if (typeof value !== 'boolean') {
++      throw new Error('must be a boolean');
++    }
++  },
++  coerce: (value: unknown) =>
++    !/^(|0|false|no|off)$/i.test(String(value).trim()),
++});
++
+ const convictConf = convict({
+   env: {
+     doc: 'The current node.js environment',
+@@ -310,6 +330,70 @@ const convictConf = convict({
+       doc: 'Google auth security events client ids',
+     },
+   },
++  oidcAuthConfig: {
++    enabled: {
++      default: false,
++      env: 'OIDC_AUTH_ENABLED',
++      format: 'switch',
++      doc: 'WARNING: a new link is made by email, so whoever can get an address marked verified at the provider signs in to the Mozilla account with that address (with two-step authentication it still asks for the code, but the link is made). Turn this on only if no user can set or change an email there without proving they own it, and emails from brokered identity providers and user federation (LDAP) are not taken as verified. Whoever administers users at the provider can sign in to any matching Mozilla account, so turn this on only if you trust them that far. A link made this way stays after the email is fixed: remove it in Settings or with the admin panel\'s Unlink, then sign out its sessions (Settings > Connected services, or a password change), which unlinking doesn\'t end. Startup logs linked_account.oidc_links_by_email as a reminder. Allows sign-in with a self-hosted OpenID Connect provider (provider "oidc"). Off when empty, 0, false, no or off (any case), any other value is on; the content server reads OIDC_AUTH_ENABLED the same way, and the same OIDC_AUTH_* variables for the button. Some providers send email_verified=false by default, which makes linking fail. An existing link signs in by issuer and sub alone, so it works without an email claim; an email claim that is there must be a valid address, or the sign-in is refused. A new account also needs an address that signup accepts. Needs an issuer and a client id, checked at startup',
++    },
++    name: {
++      default: '',
++      env: 'OIDC_AUTH_NAME',
++      format: (value: unknown) => {
++        if (!isPlainProviderName(value)) {
++          throw new Error(
++            'must be plain text, without < > & " or control characters'
++          );
++        }
++      },
++      doc: 'The provider name shown to users, e.g. in the "new account linked" email (default "OpenID Connect"). Set the same name as the content server',
++    },
++    issuer: {
++      default: '',
++      env: 'OIDC_AUTH_ISSUER',
++      format: String,
++      doc: "The issuer, exactly as in its id_tokens; the endpoints left empty come from its /.well-known/openid-configuration. Needs HTTPS outside NODE_ENV=dev, except on a loopback host (localhost, 127.0.0.0/8 or [::1]; not *.localhost, which the auth server resolves through the system resolver). It and the endpoints may not include a user name or password. The provider's sub must be stable and never reused for another user: don't configure an email- or username-based subject, since whoever is later given a sub signs in to the account linked to it. The links are stored per issuer: after a change, the users link again by email. Settings shows one entry per provider, and the old rows can be deleted with DELETE FROM linkedAccounts WHERE providerId = 3 AND id NOT LIKE '<hash>:%', where <hash> is the first 16 hex digits of the SHA-256 of the new issuer",
++    },
++    tokenEndpoint: {
++      default: '',
++      env: 'OIDC_AUTH_TOKEN_ENDPOINT',
++      format: String,
++      doc: "Token endpoint, overrides discovery. Needs HTTPS like the issuer. With both this and jwksUri set, discovery isn't fetched, so the discovery document's issuer isn't compared, the S256 warning isn't logged, and an authorization response without an iss is accepted (an iss that is there is still checked)",
++    },
++    jwksUri: {
++      default: '',
++      env: 'OIDC_AUTH_JWKS_URI',
++      format: String,
++      doc: "JWKS for the id_token signatures, overrides discovery. Needs HTTPS like the issuer. With both this and tokenEndpoint set, discovery isn't fetched: see tokenEndpoint for the checks that are then left out",
++    },
++    idTokenSigningAlgs: {
++      default: [] as string[],
++      env: 'OIDC_AUTH_ID_TOKEN_SIGNING_ALGS',
++      format: Array,
++      doc: `The id_token signature algorithms accepted, e.g. RS256,ES256; empty takes the discovery document's id_token_signing_alg_values_supported, or RS256. Only asymmetric algorithms (${OIDC_ASYMMETRIC_ALGS.join(', ')}) can be listed, checked at startup`,
++    },
++    clientId: {
++      default: '',
++      env: 'OIDC_AUTH_CLIENT_ID',
++      format: String,
++      doc: 'Client id at the provider, the id_token audience',
++    },
++    clientSecret: {
++      default: '',
++      env: 'OIDC_AUTH_CLIENT_SECRET',
++      format: String,
++      doc: 'Client secret at the provider (client_secret_post); leave empty for a public client. The code is only bound to the browser if the provider checks the PKCE challenge, so make its client require S256 (in Keycloak, pkce.code.challenge.method=S256); a discovery document without S256 in code_challenge_methods_supported is logged as linked_account.oidc_pkce_s256_not_offered',
++      sensitive: true,
++    },
++    redirectUri: {
++      default:
++        'http://localhost:3030/post_verify/third_party_auth/callback?provider=oidc',
++      env: 'OIDC_AUTH_REDIRECT_URI',
++      format: String,
++      doc: 'Redirect uri registered at the provider. It must be the same as the content server sends (its OIDC_AUTH_REDIRECT_URI), or the code exchange fails',
++    },
++  },
+   googleMapsApiKey: {
+     default: '',
+     env: 'GOOGLE_MAPS_APIKEY',
+@@ -3249,6 +3333,51 @@ if (convictConf.get('env') !== 'dev') {
+   }
+ }
+ 
++// The OpenID Connect provider needs an issuer and a client id. Its URLs carry
++// the client secret, the code and the keys of its id_tokens, so they need
++// HTTPS outside dev (a provider on a loopback host is fine), and can't hold a
++// user name or password. Endpoints from discovery are checked when fetched.
++if (convictConf.get('oidcAuthConfig.enabled')) {
++  for (const key of [
++    'oidcAuthConfig.issuer',
++    'oidcAuthConfig.clientId',
++  ] as const) {
++    if (!convictConf.get(key).trim()) {
++      throw new Error(
++        `Config '${key}' must be set when oidcAuthConfig.enabled is on`
++      );
++    }
++  }
++  // The issuer is used as it is: in the discovery URL and in the exact iss
++  // checks, so surrounding whitespace would fail every sign-in.
++  const issuer = convictConf.get('oidcAuthConfig.issuer');
++  if (issuer !== issuer.trim()) {
++    throw new Error(
++      "Config 'oidcAuthConfig.issuer' may not have leading or trailing whitespace"
++    );
++  }
++  for (const key of [
++    'oidcAuthConfig.issuer',
++    'oidcAuthConfig.tokenEndpoint',
++    'oidcAuthConfig.jwksUri',
++  ] as const) {
++    const value = convictConf.get(key);
++    if (value && !isAllowedOidcUrl(value, convictConf.get('env'))) {
++      throw new Error(
++        `Config '${key}' must be an https URL without a user name or password (http only on a loopback host or with NODE_ENV=dev)`
++      );
++    }
++  }
++  const unusableAlgs = configuredOidcAlgs(
++    convictConf.get('oidcAuthConfig.idTokenSigningAlgs')
++  ).filter((alg) => !OIDC_ASYMMETRIC_ALGS.includes(alg));
++  if (unusableAlgs.length) {
++    throw new Error(
++      `Config 'oidcAuthConfig.idTokenSigningAlgs' may only list ${OIDC_ASYMMETRIC_ALGS.join(', ')}, not ${unusableAlgs.join(', ')}`
++    );
++  }
++}
++
+ export type conf = typeof convictConf;
+ export type ConfigType = ReturnType<conf['getProperties']>;
+ 
+diff --git a/packages/fxa-auth-server/docs/swagger/third-party-auth-api.ts b/packages/fxa-auth-server/docs/swagger/third-party-auth-api.ts
+index 8cf7f80eec..e4f42e5f2f 100644
+--- a/packages/fxa-auth-server/docs/swagger/third-party-auth-api.ts
++++ b/packages/fxa-auth-server/docs/swagger/third-party-auth-api.ts
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import TAGS from './swagger-tags';
++import swaggerText from './shared/swagger-text';
+ 
+ const TAGS_THIRD_PARTY_AUTH = {
+   tags: TAGS.THIRD_PARTY_AUTH,
+@@ -11,12 +12,20 @@ const TAGS_THIRD_PARTY_AUTH = {
+ const LINKED_ACCOUNT_LOGIN_POST = {
+   ...TAGS_THIRD_PARTY_AUTH,
+   description: '/linked_account/login',
++  notes: [
++    swaggerText`
++      Signs in with, or creates an account from, a third-party provider: \`google\`, \`apple\` or \`oidc\` (a deployment's own OpenID Connect provider, see \`oidcAuthConfig\`). For \`oidc\`, \`codeVerifier\` is the PKCE code_verifier of the flow and is required, and \`iss\` is the authorization response's iss parameter (RFC 9207) when the provider sends one.
++    `,
++  ],
+ };
+ 
+ const LINKED_ACCOUNT_UNLINK_POST = {
+   ...TAGS_THIRD_PARTY_AUTH,
+   description: '/linked_account/unlink',
+-  notes: ['🔒 Authenticated with session token'],
++  notes: [
++    '🔒 Authenticated with session token',
++    'Unlinks the provider `google`, `apple` or `oidc` from the account.',
++  ],
+ };
+ 
+ const LINKED_ACCOUNT_WEBHOOK_GOOGLE_EVENT_RECEIVER_POST = {
+diff --git a/packages/fxa-auth-server/lib/routes/linked-accounts.spec.ts b/packages/fxa-auth-server/lib/routes/linked-accounts.spec.ts
+index 3a27f443ed..833d73ec33 100644
+--- a/packages/fxa-auth-server/lib/routes/linked-accounts.spec.ts
++++ b/packages/fxa-auth-server/lib/routes/linked-accounts.spec.ts
+@@ -3,6 +3,8 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { createMock, DeepMocked } from '@golevelup/ts-jest';
++import crypto from 'crypto';
++import http from 'http';
+ import { StatsD } from 'hot-shots';
+ import { AuthLogger } from '../types';
+ import {
+@@ -28,16 +30,22 @@ jest.mock('google-auth-library', () => {
+   };
+ });
+ 
+-// The jwksUri branches verify with jose against a remote JWKS. Tests drive
+-// jwtVerify's result directly; createRemoteJWKSet only has to return something.
++// The Google and Apple jwksUri branches verify with jose against a remote
++// JWKS. Their tests drive jwtVerify's result directly; createRemoteJWKSet only
++// has to return something. The oidc tests use the real jose (mockRealJose),
++// with real keys and a local provider.
+ // eslint-disable-next-line no-var
+ var mockJwtVerify: jest.Mock = jest.fn();
++// eslint-disable-next-line no-var
++var mockRealJose = false;
+ jest.mock('jose', () => {
+   const actual = jest.requireActual('jose');
+   return {
+     ...actual,
+-    createRemoteJWKSet: () => 'remote-jwks',
+-    jwtVerify: (...args: unknown[]) => mockJwtVerify(...args),
++    createRemoteJWKSet: (...args: any[]) =>
++      mockRealJose ? actual.createRemoteJWKSet(...args) : 'remote-jwks',
++    jwtVerify: (...args: any[]) =>
++      mockRealJose ? actual.jwtVerify(...args) : mockJwtVerify(...args),
+   };
+ });
+ 
+@@ -1081,6 +1089,1223 @@ describe('/linked_account', () => {
+         });
+       });
+     });
++    describe('oidc auth', () => {
++      // A local OpenID Connect provider on a loopback address: discovery, a
++      // JWKS and a token endpoint, with real keys. Nothing of the id_token
++      // verification is mocked.
++      const realJose = jest.requireActual('jose');
++      const KID = 'test-key';
++      const CODE_VERIFIER = 'v'.repeat(43);
++      const REDIRECT_URI =
++        'https://accounts.example.org/post_verify/third_party_auth/callback?provider=oidc';
++      const mockOidcUser = {
++        sub: 'f1e2d3c4',
++        email: 'someone@example.org',
++        email_verified: true,
++        name: 'Some One',
++      };
++
++      let server: http.Server;
++      let base: string;
++      let ISSUER: string;
++      let privateKey: any;
++      let jwks: any;
++      type IdpResponse = {
++        status: number;
++        body: any;
++        headers?: Record<string, string>;
++      };
++      let idp: {
++        hits: Record<string, number>;
++        discovery: (issuer: string) => IdpResponse;
++        token: (form: Record<string, string>) => Promise<IdpResponse>;
++        tokenRequests: Record<string, string>[];
++      };
++
++      // The real clock, as jose's, even when a test moves Date.now()
++      const now = () => Math.floor(new Date().getTime() / 1000);
++
++      // Signs an id_token with the provider's key; a claim set to undefined
++      // is left out.
++      async function signIdToken(
++        claims: Record<string, unknown> = {},
++        {
++          key = privateKey,
++          alg = 'RS256',
++          kid = KID,
++        }: { key?: any; alg?: string; kid?: string } = {}
++      ) {
++        const payload: Record<string, unknown> = {
++          iss: ISSUER,
++          aud: 'fxa',
++          azp: 'fxa',
++          iat: now(),
++          exp: now() + 300,
++          ...mockOidcUser,
++          ...claims,
++        };
++        for (const key of Object.keys(payload)) {
++          if (payload[key] === undefined) {
++            delete payload[key];
++          }
++        }
++        return new realJose.SignJWT(payload)
++          .setProtectedHeader({ alg, kid })
++          .sign(key);
++      }
++
++      const discoveryFor = (issuer: string) => ({
++        issuer,
++        authorization_endpoint: `${issuer.replace(/\/$/, '')}/auth`,
++        token_endpoint: `${base}/token`,
++        jwks_uri: `${base}/certs`,
++        id_token_signing_alg_values_supported: ['RS256'],
++      });
++
++      const oidcConfig = (overrides: any = {}) => ({
++        oidcAuthConfig: {
++          enabled: true,
++          name: 'Example SSO',
++          issuer: ISSUER,
++          tokenEndpoint: '',
++          jwksUri: '',
++          idTokenSigningAlgs: [],
++          clientId: 'fxa',
++          clientSecret: 'shh',
++          redirectUri: REDIRECT_URI,
++          ...overrides,
++        },
++      });
++
++      let mockProfile: any;
++
++      const makeOidcRoute = (config: any) =>
++        getRoute(
++          makeRoutes({
++            config,
++            db: mockDB,
++            log: mockLog,
++            mailer: mockMailer,
++            profile: mockProfile,
++            statsd,
++          }),
++          '/linked_account/login'
++        );
++
++      const expectRefused = async () => {
++        await expect(runTest(route, mockRequest)).rejects.toMatchObject({
++          errno: error.ERRNO.THIRD_PARTY_ACCOUNT_ERROR,
++        });
++        expect(mockDB.createLinkedAccount).not.toHaveBeenCalled();
++        expect(mockDB.createAccount).not.toHaveBeenCalled();
++        expect(mockDB.createSessionToken).not.toHaveBeenCalled();
++      };
++
++      const sha256Hex = (value: string) =>
++        crypto.createHash('sha256').update(value).digest('hex');
++      const issuerScopedId = (issuer: string, sub: string) =>
++        `${sha256Hex(issuer).slice(0, 16)}:${sha256Hex(sub)}`;
++
++      beforeAll(async () => {
++        mockRealJose = true;
++        const keys = await realJose.generateKeyPair('RS256');
++        privateKey = keys.privateKey;
++        jwks = {
++          keys: [
++            {
++              ...(await realJose.exportJWK(keys.publicKey)),
++              kid: KID,
++              alg: 'RS256',
++              use: 'sig',
++            },
++          ],
++        };
++        server = http.createServer((req, res) => {
++          const url = new URL(req.url ?? '/', base);
++          idp.hits[url.pathname] = (idp.hits[url.pathname] ?? 0) + 1;
++          const send = ({ status, body, headers }: IdpResponse) => {
++            res.writeHead(status, {
++              'Content-Type': 'application/json',
++              ...headers,
++            });
++            res.end(JSON.stringify(body));
++          };
++          if (url.pathname.endsWith('/.well-known/openid-configuration')) {
++            const issuer = `${base}${url.pathname.replace(
++              /\.well-known\/openid-configuration$/,
++              ''
++            )}`;
++            return send(idp.discovery(issuer.replace(/\/$/, '')));
++          }
++          if (url.pathname === '/certs') {
++            return send({ status: 200, body: jwks });
++          }
++          if (url.pathname === '/token' && req.method === 'POST') {
++            let raw = '';
++            req.on('data', (chunk) => (raw += chunk));
++            req.on('end', async () => {
++              const form = Object.fromEntries(new URLSearchParams(raw));
++              idp.tokenRequests.push(form);
++              send(await idp.token(form));
++            });
++            return;
++          }
++          send({ status: 404, body: {} });
++        });
++        await new Promise<void>((resolve) =>
++          server.listen(0, '127.0.0.1', resolve)
++        );
++        base = `http://127.0.0.1:${(server.address() as any).port}`;
++        ISSUER = `${base}/realms/fxa`;
++      });
++
++      afterAll(async () => {
++        mockRealJose = false;
++        await new Promise((resolve) => server.close(resolve));
++      });
++
++      beforeEach(() => {
++        idp = {
++          hits: {},
++          discovery: (issuer) => ({ status: 200, body: discoveryFor(issuer) }),
++          token: async () => ({
++            status: 200,
++            body: { id_token: await signIdToken(), token_type: 'Bearer' },
++          }),
++          tokenRequests: [],
++        };
++        mockLog = createMock<AuthLogger>();
++        statsd = createMock<StatsD>();
++        mockDB = mocks.mockDB({ email: mockOidcUser.email, uid: UID });
++        mockMailer = mocks.mockMailer();
++        mockProfile = mocks.mockProfile();
++        mockFxaMailer = installMockFxaMailer();
++        mockRequest = mocks.mockRequest({
++          log: mockLog,
++          payload: {
++            provider: 'oidc',
++            code: 'the-code',
++            codeVerifier: CODE_VERIFIER,
++          },
++        });
++        route = makeOidcRoute(oidcConfig());
++        glean.login.complete.mockClear();
++        glean.registration.complete.mockClear();
++      });
++
++      afterEach(() => {
++        jest.restoreAllMocks();
++      });
++
++      it.each([
++        ['it is not enabled', { enabled: false }],
++        ['there is no issuer', { issuer: '' }],
++        ['there is no client id', { clientId: '' }],
++      ])('fails when %s', async (_case, overrides) => {
++        route = makeOidcRoute(oidcConfig(overrides));
++
++        await expectRefused();
++        expect(idp.hits).toEqual({});
++      });
++
++      it('discovers the endpoints, exchanges the code with PKCE and links the existing account', async () => {
++        const result: any = await runTest(route, mockRequest);
++
++        expect(idp.hits[`/realms/fxa/.well-known/openid-configuration`]).toBe(
++          1
++        );
++        expect(idp.tokenRequests).toEqual([
++          {
++            code: 'the-code',
++            client_id: 'fxa',
++            client_secret: 'shh',
++            redirect_uri: REDIRECT_URI,
++            grant_type: 'authorization_code',
++            code_verifier: CODE_VERIFIER,
++          },
++        ]);
++        expect(mockDB.getLinkedAccount).toHaveBeenCalledWith(
++          issuerScopedId(ISSUER, mockOidcUser.sub),
++          'oidc'
++        );
++        expect(mockDB.createLinkedAccount).toHaveBeenCalledWith(
++          UID,
++          issuerScopedId(ISSUER, mockOidcUser.sub),
++          'oidc'
++        );
++        expect(
++          mockFxaMailer.sendPostAddLinkedAccountEmail
++        ).toHaveBeenCalledWith(
++          expect.objectContaining({ providerName: 'Example SSO' })
++        );
++        expect(result.uid).toBe(UID);
++        expect(result.providerUid).toBe(
++          issuerScopedId(ISSUER, mockOidcUser.sub)
++        );
++      });
++
++      it('scopes the linked id to the issuer', () => {
++        expect(issuerScopedId(ISSUER, 'x')).not.toBe(
++          issuerScopedId(`${base}/realms/other`, 'x')
++        );
++      });
++
++      it('names the provider "OpenID Connect" in the email when it has no name', async () => {
++        route = makeOidcRoute(oidcConfig({ name: '' }));
++
++        await runTest(route, mockRequest);
++
++        expect(
++          mockFxaMailer.sendPostAddLinkedAccountEmail
++        ).toHaveBeenCalledWith(
++          expect.objectContaining({ providerName: 'OpenID Connect' })
++        );
++      });
++
++      it('fetches the discovery document once, and again after a day', async () => {
++        await runTest(route, mockRequest);
++        await runTest(route, mockRequest);
++        expect(idp.hits['/realms/fxa/.well-known/openid-configuration']).toBe(
++          1
++        );
++
++        // The cache's clock moves a day on; the tokens keep the real time.
++        const later = Date.now() + 24 * 60 * 60 * 1000 + 1;
++        jest.spyOn(Date, 'now').mockReturnValue(later);
++        await runTest(route, mockRequest);
++
++        expect(idp.hits['/realms/fxa/.well-known/openid-configuration']).toBe(
++          2
++        );
++      });
++
++      it('retries a failed discovery on the next sign-in', async () => {
++        idp.discovery = () => ({ status: 500, body: {} });
++        await expectRefused();
++        expect(mockLog.error).toHaveBeenCalledWith(
++          'linked_account.oidc_discovery_error',
++          expect.objectContaining({ status: 500 })
++        );
++
++        idp.discovery = (issuer) => ({
++          status: 200,
++          body: discoveryFor(issuer),
++        });
++        await runTest(route, mockRequest);
++
++        expect(idp.hits['/realms/fxa/.well-known/openid-configuration']).toBe(
++          2
++        );
++        expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++      });
++
++      it('handles an issuer with a trailing slash', async () => {
++        const issuer = `${base}/application/o/fxa/`;
++        idp.discovery = () => ({ status: 200, body: discoveryFor(issuer) });
++        idp.token = async () => ({
++          status: 200,
++          body: { id_token: await signIdToken({ iss: issuer }) },
++        });
++        route = makeOidcRoute(oidcConfig({ issuer }));
++
++        await runTest(route, mockRequest);
++
++        expect(
++          idp.hits['/application/o/fxa/.well-known/openid-configuration']
++        ).toBe(1);
++        expect(mockDB.createLinkedAccount).toHaveBeenCalledWith(
++          UID,
++          issuerScopedId(issuer, mockOidcUser.sub),
++          'oidc'
++        );
++      });
++
++      it('uses the configured endpoints without discovery', async () => {
++        route = makeOidcRoute(
++          oidcConfig({
++            tokenEndpoint: `${base}/token`,
++            jwksUri: `${base}/certs`,
++          })
++        );
++
++        await runTest(route, mockRequest);
++
++        expect(
++          idp.hits['/realms/fxa/.well-known/openid-configuration']
++        ).toBeUndefined();
++        expect(idp.tokenRequests).toHaveLength(1);
++        expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++      });
++
++      // Discovery 1.0, 4.3: the issuers have to be identical, a trailing
++      // slash included.
++      it.each([
++        ['adds a trailing slash to the issuer', '', '/'],
++        ['drops the trailing slash of the issuer', '/', ''],
++      ])(
++        'fails when the discovery document %s',
++        async (_case, configuredSuffix, discoveredSuffix) => {
++          idp.discovery = () => ({
++            status: 200,
++            body: discoveryFor(`${ISSUER}${discoveredSuffix}`),
++          });
++          route = makeOidcRoute(
++            oidcConfig({ issuer: `${ISSUER}${configuredSuffix}` })
++          );
++
++          await expectRefused();
++          expect(idp.tokenRequests).toHaveLength(0);
++        }
++      );
++
++      it('fails when the discovery document names another issuer', async () => {
++        idp.discovery = () => ({
++          status: 200,
++          body: discoveryFor('https://evil.example'),
++        });
++
++        await expectRefused();
++        expect(idp.tokenRequests).toHaveLength(0);
++      });
++
++      it('leaves out the client secret for a public client', async () => {
++        route = makeOidcRoute(oidcConfig({ clientSecret: '' }));
++
++        await runTest(route, mockRequest);
++
++        expect(idp.tokenRequests[0]).not.toHaveProperty('client_secret');
++        expect(idp.tokenRequests[0].code_verifier).toBe(CODE_VERIFIER);
++      });
++
++      it('gives the discovery and token requests a 10 second timeout', async () => {
++        const fetchSpy = jest.spyOn(global, 'fetch');
++        const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
++
++        await runTest(route, mockRequest);
++
++        const requests = fetchSpy.mock.calls.filter(
++          ([url]) => !String(url).endsWith('/certs')
++        );
++        expect(requests.map(([url]) => String(url))).toEqual([
++          `${ISSUER}/.well-known/openid-configuration`,
++          `${base}/token`,
++        ]);
++        // Each signal comes from AbortSignal.timeout(10_000)
++        for (const [, init] of requests) {
++          const index = timeoutSpy.mock.results.findIndex(
++            ({ value }) => value === init?.signal
++          );
++          expect(timeoutSpy.mock.calls[index]).toEqual([10_000]);
++        }
++      });
++
++      describe('redirects', () => {
++        const redirectTo = (path: string) => ({
++          status: 307,
++          body: {},
++          headers: { Location: `${base}${path}` },
++        });
++
++        it('does not follow a redirect of the discovery document', async () => {
++          idp.discovery = () => redirectTo('/elsewhere/openid-configuration');
++
++          await expectRefused();
++          expect(idp.hits['/elsewhere/openid-configuration']).toBeUndefined();
++          expect(idp.tokenRequests).toHaveLength(0);
++          expect(mockLog.error).toHaveBeenCalledWith(
++            'linked_account.oidc_discovery_error',
++            expect.objectContaining({ provider: 'oidc' })
++          );
++        });
++
++        it('does not resend the token request to a redirect target', async () => {
++          idp.token = async () => redirectTo('/elsewhere/token');
++
++          await expectRefused();
++          expect(idp.tokenRequests).toHaveLength(1);
++          expect(idp.hits['/elsewhere/token']).toBeUndefined();
++          // "fetch failed" alone doesn't say why
++          expect(mockLog.error).toHaveBeenCalledWith(
++            'linked_account.code_exchange_error',
++            expect.objectContaining({
++              message: 'fetch failed',
++              causeMessage: 'unexpected redirect',
++            })
++          );
++        });
++      });
++
++      it('logs the code of a refused connection', async () => {
++        const closed = http.createServer();
++        await new Promise<void>((resolve) =>
++          closed.listen(0, '127.0.0.1', resolve)
++        );
++        const port = (closed.address() as any).port;
++        await new Promise((resolve) => closed.close(resolve));
++        route = makeOidcRoute(
++          oidcConfig({
++            tokenEndpoint: `http://127.0.0.1:${port}/token`,
++            jwksUri: `${base}/certs`,
++          })
++        );
++
++        await expectRefused();
++        expect(mockLog.error).toHaveBeenCalledWith(
++          'linked_account.code_exchange_error',
++          expect.objectContaining({
++            message: 'fetch failed',
++            causeCode: 'ECONNREFUSED',
++          })
++        );
++        expect(JSON.stringify(mockLog.error.mock.calls)).not.toContain('shh');
++      });
++
++      const linksByEmailWarnings = (log: any) =>
++        log.warn.mock.calls.filter(
++          ([event]: [string]) => event === 'linked_account.oidc_links_by_email'
++        );
++
++      it('warns once at startup that a new link is made by email', () => {
++        // beforeEach built the routes once
++        expect(linksByEmailWarnings(mockLog)).toEqual([
++          [
++            'linked_account.oidc_links_by_email',
++            {
++              provider: 'oidc',
++              message:
++                'New links are made by the email the provider says is verified: anyone who can get an address marked verified there, its user admins included, can sign in to the Mozilla account with that address',
++            },
++          ],
++        ]);
++      });
++
++      it.each([
++        ['is disabled', () => oidcConfig({ enabled: false })],
++        ['is not configured', () => ({})],
++      ])(
++        'does not warn about linking by email when oidc %s',
++        (_case, config) => {
++          const log = createMock<AuthLogger>();
++          makeRoutes({ config: config(), log });
++
++          expect(linksByEmailWarnings(log)).toEqual([]);
++        }
++      );
++
++      it('warns when the discovery document does not offer S256 for PKCE', async () => {
++        idp.discovery = (issuer) => ({
++          status: 200,
++          body: {
++            ...discoveryFor(issuer),
++            code_challenge_methods_supported: ['plain'],
++          },
++        });
++
++        await runTest(route, mockRequest);
++
++        expect(mockLog.warn).toHaveBeenCalledWith(
++          'linked_account.oidc_pkce_s256_not_offered',
++          { provider: 'oidc' }
++        );
++      });
++
++      it.each([
++        ['offers S256', ['plain', 'S256']],
++        ['leaves out code_challenge_methods_supported', undefined],
++      ])(
++        'does not warn when the discovery document %s',
++        async (_case, methods) => {
++          idp.discovery = (issuer) => ({
++            status: 200,
++            body: {
++              ...discoveryFor(issuer),
++              code_challenge_methods_supported: methods,
++            },
++          });
++
++          await runTest(route, mockRequest);
++
++          expect(mockLog.warn).not.toHaveBeenCalledWith(
++            'linked_account.oidc_pkce_s256_not_offered',
++            expect.anything()
++          );
++        }
++      );
++
++      describe('PKCE and the authorization response', () => {
++        it('fails without a code_verifier, before any request', async () => {
++          delete mockRequest.payload.codeVerifier;
++
++          await expectRefused();
++          expect(idp.hits).toEqual({});
++        });
++
++        it('fails when the iss of the response names another issuer', async () => {
++          mockRequest.payload.iss = 'https://evil.example';
++
++          await expectRefused();
++          expect(idp.hits).toEqual({});
++        });
++
++        it('accepts the iss of the configured issuer', async () => {
++          mockRequest.payload.iss = ISSUER;
++
++          await runTest(route, mockRequest);
++
++          expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++        });
++
++        describe('when discovery says the response has an iss (RFC 9207)', () => {
++          beforeEach(() => {
++            idp.discovery = (issuer) => ({
++              status: 200,
++              body: {
++                ...discoveryFor(issuer),
++                authorization_response_iss_parameter_supported: true,
++              },
++            });
++          });
++
++          it('fails without an iss, before the code exchange', async () => {
++            await expectRefused();
++            expect(idp.tokenRequests).toHaveLength(0);
++            expect(mockLog.error).toHaveBeenCalledWith(
++              'linked_account.code_exchange_error',
++              expect.objectContaining({
++                message: 'OIDC authorization response has no iss',
++              })
++            );
++          });
++
++          it('accepts the iss of the configured issuer', async () => {
++            mockRequest.payload.iss = ISSUER;
++
++            await runTest(route, mockRequest);
++
++            expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++          });
++        });
++
++        it.each([false, 'true'])(
++          'does not need an iss when authorization_response_iss_parameter_supported is %p',
++          async (supported) => {
++            idp.discovery = (issuer) => ({
++              status: 200,
++              body: {
++                ...discoveryFor(issuer),
++                authorization_response_iss_parameter_supported: supported,
++              },
++            });
++
++            await runTest(route, mockRequest);
++
++            expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++          }
++        );
++      });
++
++      describe('HTTPS', () => {
++        it('refuses an http issuer that is not on a loopback host', async () => {
++          const fetchSpy = jest.spyOn(global, 'fetch');
++          route = makeOidcRoute(
++            oidcConfig({ issuer: 'http://sso.example.org/realms/fxa' })
++          );
++
++          await expectRefused();
++          expect(fetchSpy).not.toHaveBeenCalled();
++        });
++
++        it('refuses an issuer with a user name and password, before any request', async () => {
++          const fetchSpy = jest.spyOn(global, 'fetch');
++          route = makeOidcRoute(
++            oidcConfig({
++              issuer: ISSUER.replace('http://', 'http://user:secret-pw@'),
++            })
++          );
++
++          await expectRefused();
++          expect(fetchSpy).not.toHaveBeenCalled();
++          expect(JSON.stringify(mockLog.error.mock.calls)).not.toContain(
++            'secret-pw'
++          );
++        });
++
++        it('refuses a discovered token endpoint with a user name and password, and does not log them', async () => {
++          idp.discovery = (issuer) => ({
++            status: 200,
++            body: {
++              ...discoveryFor(issuer),
++              token_endpoint: `${base.replace(
++                'http://',
++                'http://user:secret-pw@'
++              )}/token`,
++            },
++          });
++
++          await expectRefused();
++          expect(idp.tokenRequests).toHaveLength(0);
++          expect(mockLog.error).toHaveBeenCalledWith(
++            'linked_account.code_exchange_error',
++            expect.objectContaining({
++              message:
++                'OIDC token_endpoint is not an https URL without credentials',
++            })
++          );
++          expect(JSON.stringify(mockLog.error.mock.calls)).not.toContain(
++            'secret-pw'
++          );
++        });
++
++        it('refuses a discovered http token endpoint that is not on a loopback host', async () => {
++          idp.discovery = (issuer) => ({
++            status: 200,
++            body: {
++              ...discoveryFor(issuer),
++              token_endpoint: 'http://sso.example.org/token',
++            },
++          });
++          const fetchSpy = jest.spyOn(global, 'fetch');
++
++          await expectRefused();
++          expect(idp.tokenRequests).toHaveLength(0);
++          expect(fetchSpy.mock.calls.map(([url]) => String(url))).toEqual([
++            `${ISSUER}/.well-known/openid-configuration`,
++          ]);
++        });
++      });
++
++      it('logs the token endpoint error code, not its description', async () => {
++        idp.token = async () => ({
++          status: 400,
++          body: {
++            error: 'invalid_grant',
++            error_description: 'Code not valid for someone@example.org',
++          },
++        });
++
++        await expectRefused();
++        expect(mockLog.error).toHaveBeenCalledWith(
++          'linked_account.code_exchange_error',
++          expect.objectContaining({ status: 400, error: 'invalid_grant' })
++        );
++        expect(JSON.stringify(mockLog.error.mock.calls)).not.toContain(
++          'someone@example.org'
++        );
++      });
++
++      describe('id_token verification', () => {
++        const refusedTokens: [string, () => Promise<string>][] = [
++          [
++            'is signed by another key',
++            async () =>
++              signIdToken(
++                {},
++                {
++                  key: (await realJose.generateKeyPair('RS256')).privateKey,
++                }
++              ),
++          ],
++          [
++            'has another issuer',
++            () => signIdToken({ iss: 'https://evil.example' }),
++          ],
++          ['is for another audience', () => signIdToken({ aud: 'other' })],
++          [
++            'has expired',
++            () => signIdToken({ iat: now() - 600, exp: now() - 300 }),
++          ],
++          ['has no exp', () => signIdToken({ exp: undefined })],
++          ['has no iat', () => signIdToken({ iat: undefined })],
++          [
++            'was issued more than 10 minutes ago',
++            () => signIdToken({ iat: now() - 11 * 60, exp: now() + 300 }),
++          ],
++          ['has no sub', () => signIdToken({ sub: undefined })],
++          ['has a numeric sub', () => signIdToken({ sub: 12 })],
++          ['has an empty sub', () => signIdToken({ sub: '' })],
++          [
++            'has a sub with a trailing space',
++            () => signIdToken({ sub: `${mockOidcUser.sub} ` }),
++          ],
++          [
++            'has a sub with a leading space',
++            () => signIdToken({ sub: ` ${mockOidcUser.sub}` }),
++          ],
++          [
++            'has a sub longer than 255 characters',
++            () => signIdToken({ sub: 'x'.repeat(256) }),
++          ],
++          [
++            'has several audiences and azp another client',
++            () => signIdToken({ aud: ['fxa', 'other'], azp: 'other' }),
++          ],
++          [
++            'has several audiences and no azp',
++            () => signIdToken({ aud: ['fxa', 'other'], azp: undefined }),
++          ],
++          ['has azp another client', () => signIdToken({ azp: 'other' })],
++          [
++            'is not signed (alg none)',
++            async () =>
++              new realJose.UnsecuredJWT({
++                iss: ISSUER,
++                aud: 'fxa',
++                iat: now(),
++                exp: now() + 300,
++                ...mockOidcUser,
++              }).encode(),
++          ],
++          [
++            'is signed with HS256 and the public key as the secret',
++            async () =>
++              signIdToken(
++                {},
++                {
++                  alg: 'HS256',
++                  key: new TextEncoder().encode(JSON.stringify(jwks.keys[0])),
++                }
++              ),
++          ],
++          [
++            'uses an algorithm the provider does not offer',
++            async () => {
++              const ec = await realJose.generateKeyPair('ES256');
++              jwks.keys.push({
++                ...(await realJose.exportJWK(ec.publicKey)),
++                kid: 'ec-key',
++                alg: 'ES256',
++              });
++              return signIdToken(
++                {},
++                { key: ec.privateKey, alg: 'ES256', kid: 'ec-key' }
++              );
++            },
++          ],
++        ];
++
++        afterEach(() => {
++          jwks.keys = jwks.keys.filter((key: any) => key.kid === KID);
++        });
++
++        it.each(refusedTokens)(
++          'refuses an id_token that %s',
++          async (_case, idToken) => {
++            const token = await idToken();
++            idp.token = async () => ({
++              status: 200,
++              body: { id_token: token },
++            });
++
++            await expectRefused();
++            expect(JSON.stringify(mockLog.error.mock.calls)).not.toContain(
++              mockOidcUser.email
++            );
++          }
++        );
++
++        it.each([
++          [
++            'issued 20 seconds in the future',
++            () => signIdToken({ iat: now() + 20, exp: now() + 320 }),
++          ],
++          [
++            'expired 20 seconds ago',
++            () => signIdToken({ iat: now() - 120, exp: now() - 20 }),
++          ],
++        ])(
++          'accepts an id_token %s (30 s clock tolerance)',
++          async (_case, idToken) => {
++            const token = await idToken();
++            idp.token = async () => ({
++              status: 200,
++              body: { id_token: token },
++            });
++
++            await runTest(route, mockRequest);
++
++            expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++          }
++        );
++
++        it.each([
++          [
++            'issued 60 seconds in the future',
++            () => signIdToken({ iat: now() + 60, exp: now() + 360 }),
++          ],
++          [
++            'expired 60 seconds ago',
++            () => signIdToken({ iat: now() - 120, exp: now() - 60 }),
++          ],
++        ])(
++          'refuses an id_token %s, past the clock tolerance',
++          async (_case, idToken) => {
++            const token = await idToken();
++            idp.token = async () => ({
++              status: 200,
++              body: { id_token: token },
++            });
++
++            await expectRefused();
++          }
++        );
++
++        it('refuses a token response without an id_token', async () => {
++          idp.token = async () => ({
++            status: 200,
++            body: { access_token: 'x' },
++          });
++
++          await expectRefused();
++        });
++
++        it('accepts several audiences when azp is this client', async () => {
++          idp.token = async () => ({
++            status: 200,
++            body: {
++              id_token: await signIdToken({
++                aud: ['fxa', 'other'],
++                azp: 'fxa',
++              }),
++            },
++          });
++
++          await runTest(route, mockRequest);
++
++          expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++        });
++
++        it('accepts an algorithm configured in idTokenSigningAlgs', async () => {
++          const ec = await realJose.generateKeyPair('ES256');
++          jwks.keys.push({
++            ...(await realJose.exportJWK(ec.publicKey)),
++            kid: 'ec-key',
++            alg: 'ES256',
++          });
++          const token = await signIdToken(
++            {},
++            { key: ec.privateKey, alg: 'ES256', kid: 'ec-key' }
++          );
++          idp.token = async () => ({ status: 200, body: { id_token: token } });
++          route = makeOidcRoute(oidcConfig({ idTokenSigningAlgs: ['ES256'] }));
++
++          await runTest(route, mockRequest);
++
++          expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++        });
++
++        it('trims the algorithms of idTokenSigningAlgs', async () => {
++          // OIDC_AUTH_ID_TOKEN_SIGNING_ALGS="ES256, RS256"
++          route = makeOidcRoute(
++            oidcConfig({ idTokenSigningAlgs: ['ES256', ' RS256', ''] })
++          );
++
++          await runTest(route, mockRequest);
++
++          expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++        });
++      });
++
++      describe('email_verified', () => {
++        it('accepts "true" as a string', async () => {
++          idp.token = async () => ({
++            status: 200,
++            body: { id_token: await signIdToken({ email_verified: 'true' }) },
++          });
++
++          await runTest(route, mockRequest);
++
++          expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++        });
++
++        it.each([false, 'false', undefined])(
++          'refuses the auto-link when it is %p',
++          async (emailVerified) => {
++            idp.token = async () => ({
++              status: 200,
++              body: {
++                id_token: await signIdToken({ email_verified: emailVerified }),
++              },
++            });
++
++            await expectRefused();
++          }
++        );
++      });
++
++      describe('the email and name claims', () => {
++        const withClaims = (claims: Record<string, unknown>) => {
++          idp.token = async () => ({
++            status: 200,
++            body: { id_token: await signIdToken(claims) },
++          });
++        };
++        const noAccount = () => {
++          mockDB.accountRecord = jest.fn((email: string) =>
++            Promise.reject(error.unknownAccount(email))
++          );
++        };
++
++        it.each([
++          ['a number', 12345],
++          ['null', null],
++          ['an array', [mockOidcUser.email]],
++          ['malformed', 'not-an-email'],
++          ['empty', ''],
++          ['with a leading space', ` ${mockOidcUser.email}`],
++          ['with a trailing space', `${mockOidcUser.email} `],
++          ['with a trailing newline', `${mockOidcUser.email}\n`],
++          [
++            'over 255 characters',
++            `${'a'.repeat(64)}@${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(
++              60
++            )}.example.org`,
++          ],
++        ])('refuses an email that is %s', async (_case, email) => {
++          noAccount();
++          withClaims({ email });
++
++          await expectRefused();
++          expect(mockDB.accountRecord).not.toHaveBeenCalled();
++          expect(mockLog.error).toHaveBeenCalledWith(
++            'linked_account.code_exchange_error',
++            {
++              provider: 'oidc',
++              message: 'OIDC id_token email is not a valid address',
++            }
++          );
++        });
++
++        it('does not make a second account for a padded email next to an existing one', async () => {
++          // The lookup ignores case, as the database does, but not a leading
++          // space, so " someone@example.org" would be a new account.
++          const existing = await mockDB.accountRecord(mockOidcUser.email);
++          mockDB.accountRecord = jest.fn(async (email: string) => {
++            if (email.toLowerCase() === mockOidcUser.email) {
++              return existing;
++            }
++            throw error.unknownAccount(email);
++          });
++          withClaims({ email: ` ${mockOidcUser.email}` });
++
++          await expectRefused();
++          expect(mockDB.accountRecord).not.toHaveBeenCalled();
++        });
++
++        it('refuses a malformed email for an already-linked account too', async () => {
++          mockDB.getLinkedAccount = jest.fn(async () => ({
++            id: issuerScopedId(ISSUER, mockOidcUser.sub),
++            uid: UID,
++          }));
++          withClaims({ email: 12345 });
++
++          await expectRefused();
++        });
++
++        it('still signs in an already-linked account without an email', async () => {
++          mockDB.getLinkedAccount = jest.fn(async () => ({
++            id: issuerScopedId(ISSUER, mockOidcUser.sub),
++            uid: UID,
++          }));
++          withClaims({ email: undefined });
++
++          const result: any = await runTest(route, mockRequest);
++
++          expect(result.uid).toBe(UID);
++        });
++
++        it('sets the display name from a string name', async () => {
++          await runTest(route, mockRequest);
++
++          expect(mockProfile.updateDisplayName).toHaveBeenCalledWith(
++            UID,
++            mockOidcUser.name
++          );
++        });
++
++        describe('a name the profile server refuses', () => {
++          beforeEach(() => {
++            // As the profile server: a 400 for a name over 256 characters or
++            // with a control character
++            mockProfile.updateDisplayName = jest.fn(
++              async (_uid: string, name: string) => {
++                // eslint-disable-next-line no-control-regex
++                if (name.length > 256 || /[\u0000-\u001f]/.test(name)) {
++                  throw new Error('Profile server returned status 400');
++                }
++              }
++            );
++          });
++
++          const names: [string, string][] = [
++            ['300 characters long', 'x'.repeat(300)],
++            ['with a newline', 'Some\nOne'],
++          ];
++
++          it.each(names)(
++            'ignores a name %s: links the existing account, signs in and sends the email',
++            async (_case, name) => {
++              withClaims({ name });
++
++              const result: any = await runTest(route, mockRequest);
++
++              expect(mockProfile.updateDisplayName).not.toHaveBeenCalled();
++              expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++              expect(mockDB.createSessionToken).toHaveBeenCalledTimes(1);
++              expect(
++                mockFxaMailer.sendPostAddLinkedAccountEmail
++              ).toHaveBeenCalledTimes(1);
++              expect(result.uid).toBe(UID);
++              expect(result.sessionToken).toBeDefined();
++            }
++          );
++
++          it.each(names)(
++            'ignores a name %s for a new account, which signs in',
++            async (_case, name) => {
++              noAccount();
++              withClaims({ name });
++
++              const result: any = await runTest(route, mockRequest);
++
++              expect(mockProfile.updateDisplayName).not.toHaveBeenCalled();
++              expect(mockDB.createAccount).toHaveBeenCalledTimes(1);
++              expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++              expect(mockDB.createSessionToken).toHaveBeenCalledTimes(1);
++              expect(result.sessionToken).toBeDefined();
++            }
++          );
++
++          it('uses a name of 256 characters', async () => {
++            const name = 'x'.repeat(256);
++            withClaims({ name });
++
++            await runTest(route, mockRequest);
++
++            expect(mockProfile.updateDisplayName).toHaveBeenCalledWith(
++              UID,
++              name
++            );
++          });
++        });
++
++        it.each([
++          ['a number', 42],
++          ['an object', { first: 'Some' }],
++          ['null', null],
++          ['empty', ''],
++          ['only spaces', '   '],
++        ])(
++          'ignores a name that is %s, for a new link and a new account',
++          async (_case, name) => {
++            withClaims({ name });
++
++            await runTest(route, mockRequest);
++            expect(mockDB.createLinkedAccount).toHaveBeenCalledTimes(1);
++
++            noAccount();
++            await runTest(route, mockRequest);
++            expect(mockDB.createAccount).toHaveBeenCalledTimes(1);
++
++            expect(mockProfile.updateDisplayName).not.toHaveBeenCalled();
++          }
++        );
++      });
++
++      it('creates a new account linked to the provider', async () => {
++        mockDB.accountRecord = jest.fn(() =>
++          Promise.reject(error.unknownAccount(mockOidcUser.email))
++        );
++
++        await runTest(route, mockRequest);
++
++        expect(mockDB.createAccount).toHaveBeenCalledTimes(1);
++        expect(mockDB.createLinkedAccount).toHaveBeenCalledWith(
++          UID,
++          issuerScopedId(ISSUER, mockOidcUser.sub),
++          'oidc'
++        );
++        expect(glean.registration.complete).toHaveBeenCalledWith(
++          mockRequest,
++          expect.objectContaining({ reason: 'oidc' })
++        );
++      });
++
++      describe('the linkedAccounts id collation', () => {
++        // linkedAccounts.id is utf8_unicode_ci: it ignores case and trailing
++        // spaces. This lookup compares the same way.
++        const linkCollatingLikeTheDb = () => {
++          const rows: { id: string; uid: string }[] = [];
++          const collate = (id: string) => id.toLowerCase().trimEnd();
++          mockDB.getLinkedAccount = jest.fn(async (id: string) =>
++            rows.find((row) => collate(row.id) === collate(id))
++          );
++          mockDB.createLinkedAccount = jest.fn(
++            async (uid: string, id: string) => {
++              rows.push({ uid, id });
++            }
++          );
++          return rows;
++        };
++
++        it('keeps two subs that differ only in case apart', async () => {
++          const rows = linkCollatingLikeTheDb();
++          const uids = ['a'.repeat(32), 'b'.repeat(32)];
++          for (const [index, sub] of ['AbC', 'abc'].entries()) {
++            const email = `user${index}@example.org`;
++            mockDB.accountRecord = jest.fn(async () => ({
++              ...(await mocks
++                .mockDB({ email, uid: uids[index] })
++                .accountRecord(email)),
++              uid: uids[index],
++              email,
++            }));
++            idp.token = async () => ({
++              status: 200,
++              body: { id_token: await signIdToken({ sub, email }) },
++            });
++
++            const result: any = await runTest(route, mockRequest);
++
++            expect(result.uid).toBe(uids[index]);
++          }
++
++          expect(rows).toEqual([
++            { uid: uids[0], id: issuerScopedId(ISSUER, 'AbC') },
++            { uid: uids[1], id: issuerScopedId(ISSUER, 'abc') },
++          ]);
++        });
++
++        it('refuses a link that only matches through the collation', async () => {
++          mockDB.getLinkedAccount = jest.fn(async () => ({
++            id: issuerScopedId(ISSUER, mockOidcUser.sub).toUpperCase(),
++            uid: UID,
++          }));
++
++          await expectRefused();
++        });
++      });
++
++      it('signs in an already-linked account', async () => {
++        mockDB.getLinkedAccount = jest.fn(() =>
++          Promise.resolve({
++            id: issuerScopedId(ISSUER, mockOidcUser.sub),
++            uid: UID,
++          })
++        );
++
++        const result: any = await runTest(route, mockRequest);
++
++        expect(mockDB.createLinkedAccount).not.toHaveBeenCalled();
++        expect(
++          mockFxaMailer.sendPostAddLinkedAccountEmail
++        ).not.toHaveBeenCalled();
++        expect(glean.login.complete).toHaveBeenCalledWith(
++          mockRequest,
++          expect.objectContaining({ reason: 'oidc' })
++        );
++        expect(result.uid).toBe(UID);
++      });
++    });
+   });
+ 
+   describe('/linked_account/unlink', () => {
+@@ -1146,6 +2371,19 @@ describe('/linked_account', () => {
+       expect(result.success).toBe(true);
+     });
+ 
++    it('unlinks the OpenID Connect provider without a Google client', async () => {
++      route = getRoute(
++        makeRoutes({ config: {}, db: mockDB, log: mockLog, statsd }),
++        '/linked_account/unlink'
++      );
++      mockRequest.payload.provider = 'oidc';
++
++      const result: any = await runTest(route, mockRequest);
++
++      expect(mockDB.deleteLinkedAccount).toHaveBeenCalledWith(UID, 'oidc');
++      expect(result.success).toBe(true);
++    });
++
+     it('fails to unlink with incorrect assurance level', async () => {
+       mockRequest.auth.credentials.authenticatorAssuranceLevel = 1;
+       mockDB.totpToken = jest.fn(() =>
+diff --git a/packages/fxa-auth-server/lib/routes/linked-accounts.ts b/packages/fxa-auth-server/lib/routes/linked-accounts.ts
+index 0edc63c290..4042edd3b2 100644
+--- a/packages/fxa-auth-server/lib/routes/linked-accounts.ts
++++ b/packages/fxa-auth-server/lib/routes/linked-accounts.ts
+@@ -47,6 +47,14 @@ import { StatsD } from 'hot-shots';
+ import { Container } from 'typedi';
+ import { FxaMailer } from '../senders/fxa-mailer';
+ import { FxaMailerFormat } from '../senders/fxa-mailer-format';
++import {
++  configuredOidcAlgs,
++  isAllowedOidcUrl,
++  isUsableOidcDisplayName,
++  OIDC_ASYMMETRIC_ALGS,
++  oidcProviderUid,
++  withoutUrlCredentials,
++} from './utils/oidc';
+ 
+ const HEX_STRING = validators.HEX_STRING;
+ 
+@@ -56,11 +64,69 @@ const HEX_STRING = validators.HEX_STRING;
+ const APPLE_AUD = 'https://appleid.apple.com';
+ const APPLE_ISSUER = 'https://appleid.apple.com';
+ 
++type OidcProvider = {
++  tokenEndpoint: string;
++  jwks: ReturnType<typeof jose.createRemoteJWKSet>;
++  algorithms: string[];
++  // The discovery document says the authorization response has an iss
++  // (RFC 9207, authorization_response_iss_parameter_supported).
++  sendsIss: boolean;
++};
++
++// Requests to the OpenID Connect provider give up after this long, so a hung
++// provider doesn't hold sign-ins for minutes.
++const OIDC_FETCH_TIMEOUT_MS = 10_000;
++// The discovery and token requests don't follow redirects. A redirect could
++// leave HTTPS or the provider's origin, resending the client secret and the
++// code, or serve a discovery document from a URL that was never checked.
++const OIDC_FETCH_OPTIONS = { redirect: 'error' } as const;
++// The discovery document is fetched again after a day.
++const OIDC_DISCOVERY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
++// An id_token is used right after the code exchange, so an older one isn't
++// accepted (OpenID Connect Core 1.0, section 3.1.3.7).
++const OIDC_ID_TOKEN_MAX_AGE = '10m';
++const OIDC_CLOCK_TOLERANCE = '30s';
++// OpenID Connect Core 1.0, section 2: a sub is at most 255 ASCII characters
++const OIDC_SUB_MAX_LENGTH = 255;
++
++class OidcError extends Error {
++  constructor(
++    message: string,
++    public readonly details: Record<string, unknown> = {}
++  ) {
++    super(message);
++  }
++}
++
++// What is logged of a failed OpenID Connect sign-in: the IdP's error code,
++// jose's code and claim, and the code and message of the cause fetch gives
++// ("fetch failed" is the same for a redirect, a refused connection and a DNS
++// failure), never the token or its claims. A URL with credentials is refused
++// before any request, and the messages are scrubbed of them all the same.
++function oidcErrorLog(err: any) {
++  const cause = err?.cause;
++  return {
++    provider: 'oidc',
++    message:
++      typeof err?.message === 'string'
++        ? withoutUrlCredentials(err.message)
++        : err?.message,
++    ...(err instanceof OidcError ? err.details : {}),
++    ...(typeof err?.code === 'string' ? { code: err.code } : {}),
++    ...(typeof err?.claim === 'string' ? { claim: err.claim } : {}),
++    ...(typeof cause?.code === 'string' ? { causeCode: cause.code } : {}),
++    ...(typeof cause?.message === 'string'
++      ? { causeMessage: withoutUrlCredentials(cause.message) }
++      : {}),
++  };
++}
++
+ export class LinkedAccountHandler {
+   private googleAuthClient?: OAuth2Client;
+   private otpUtils: any;
+   private goooglePublicKey: any;
+   private applePublicKey: any;
++  private oidcProvider?: { promise: Promise<OidcProvider>; fetchedAt: number };
+ 
+   constructor(
+     private log: AuthLogger,
+@@ -78,6 +144,160 @@ export class LinkedAccountHandler {
+       );
+     }
+     this.otpUtils = require('./utils/otp').default(db, statsd);
++    // Safe only if no one can get an address marked verified at the provider
++    // without proving they own it; its user admins always can.
++    if (config.oidcAuthConfig?.enabled) {
++      log.warn('linked_account.oidc_links_by_email', {
++        provider: 'oidc',
++        message:
++          'New links are made by the email the provider says is verified: anyone who can get an address marked verified there, its user admins included, can sign in to the Mozilla account with that address',
++      });
++    }
++  }
++
++  // Logs why an oidc sign-in was refused; returns the error to throw.
++  private oidcRefusal(message: string) {
++    this.log.error('linked_account.code_exchange_error', {
++      provider: 'oidc',
++      message,
++    });
++    return error.thirdPartyAccountError();
++  }
++
++  // The endpoints of the self-hosted OpenID Connect provider: the configured
++  // ones, the others from the issuer's discovery document. Fetched again after
++  // a day; a failure is retried on the next sign-in.
++  getOidcProvider(): Promise<OidcProvider> {
++    const now = Date.now();
++    if (
++      this.oidcProvider &&
++      now - this.oidcProvider.fetchedAt < OIDC_DISCOVERY_MAX_AGE_MS
++    ) {
++      return this.oidcProvider.promise;
++    }
++    const { issuer, tokenEndpoint, jwksUri, idTokenSigningAlgs } =
++      this.config.oidcAuthConfig;
++    const promise = (async () => {
++      let metadata: Record<string, any> = {};
++      if (!tokenEndpoint || !jwksUri) {
++        try {
++          if (!isAllowedOidcUrl(issuer, this.config.env)) {
++            throw new OidcError(
++              'OIDC issuer is not an https URL without credentials'
++            );
++          }
++          const res = await fetch(
++            `${issuer.replace(/\/$/, '')}/.well-known/openid-configuration`,
++            {
++              ...OIDC_FETCH_OPTIONS,
++              signal: AbortSignal.timeout(OIDC_FETCH_TIMEOUT_MS),
++            }
++          );
++          if (!res.ok) {
++            throw new OidcError('OIDC discovery failed', {
++              status: res.status,
++            });
++          }
++          metadata = await res.json();
++          // OpenID Connect Discovery 1.0, section 4.3
++          if (metadata.issuer !== issuer) {
++            throw new OidcError('OIDC discovery names another issuer');
++          }
++          // The code is only bound to the browser if the provider checks the
++          // PKCE challenge. Not refused: some providers leave the field out.
++          const methods = metadata.code_challenge_methods_supported;
++          if (Array.isArray(methods) && !methods.includes('S256')) {
++            this.log.warn('linked_account.oidc_pkce_s256_not_offered', {
++              provider: 'oidc',
++            });
++          }
++        } catch (err) {
++          this.log.error(
++            'linked_account.oidc_discovery_error',
++            oidcErrorLog(err)
++          );
++          throw err;
++        }
++      }
++      const endpoints = {
++        token_endpoint: tokenEndpoint || metadata.token_endpoint,
++        jwks_uri: jwksUri || metadata.jwks_uri,
++      };
++      for (const [name, url] of Object.entries(endpoints)) {
++        if (
++          typeof url !== 'string' ||
++          !isAllowedOidcUrl(url, this.config.env)
++        ) {
++          throw new OidcError(
++            `OIDC ${name} is not an https URL without credentials`
++          );
++        }
++      }
++      const configuredAlgs = configuredOidcAlgs(idTokenSigningAlgs);
++      const offered: unknown = configuredAlgs.length
++        ? configuredAlgs
++        : (metadata.id_token_signing_alg_values_supported ?? ['RS256']);
++      const algorithms = OIDC_ASYMMETRIC_ALGS.filter(
++        (alg) => Array.isArray(offered) && offered.includes(alg)
++      );
++      if (!algorithms.length) {
++        throw new OidcError('OIDC provider offers no asymmetric id_token alg');
++      }
++      return {
++        tokenEndpoint: endpoints.token_endpoint,
++        // jose's own JWKS request has a 5 second timeout (under jose 5 it
++        // covers the request until the response headers, not the body)
++        jwks: jose.createRemoteJWKSet(new URL(endpoints.jwks_uri)),
++        algorithms,
++        sendsIss:
++          metadata.authorization_response_iss_parameter_supported === true,
++      };
++    })();
++    this.oidcProvider = { promise, fetchedAt: now };
++    promise.catch(() => {
++      if (this.oidcProvider?.promise === promise) {
++        this.oidcProvider = undefined;
++      }
++    });
++    return promise;
++  }
++
++  // Verifies an id_token of the OpenID Connect provider: signature, issuer,
++  // audience, exp, iat and sub (OpenID Connect Core 1.0, section 3.1.3.7).
++  async verifyOidcIdToken(
++    rawIdToken: unknown,
++    { jwks, algorithms }: OidcProvider
++  ) {
++    const { issuer, clientId } = this.config.oidcAuthConfig;
++    if (typeof rawIdToken !== 'string') {
++      throw new OidcError('OIDC token response has no id_token');
++    }
++    const { payload } = await jose.jwtVerify(rawIdToken, jwks, {
++      issuer,
++      audience: clientId,
++      algorithms,
++      requiredClaims: ['sub', 'exp', 'iat'],
++      maxTokenAge: OIDC_ID_TOKEN_MAX_AGE,
++      clockTolerance: OIDC_CLOCK_TOLERANCE,
++    });
++    if (typeof payload.sub !== 'string' || !payload.sub) {
++      throw new OidcError('OIDC id_token sub is not a string');
++    }
++    // Refused rather than stored: "alice " is another user than "alice" to
++    // the provider, but not to people reading it or to a PAD SPACE column.
++    if (payload.sub !== payload.sub.trim()) {
++      throw new OidcError('OIDC id_token sub has surrounding whitespace');
++    }
++    // azp names the client the token is for. It must be this client when
++    // there are several audiences, and when it is present at all.
++    const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
++    if (
++      (audiences.length > 1 || payload.azp !== undefined) &&
++      payload.azp !== clientId
++    ) {
++      throw new OidcError('OIDC id_token azp is not this client');
++    }
++    return payload;
+   }
+ 
+   // As generated tokens expire after 6 months (180 days) per Apple documentation,
+@@ -408,15 +628,108 @@ export class LinkedAccountHandler {
+         }
+         break;
+       }
++      case 'oidc': {
++        const { enabled, issuer, clientId, clientSecret, redirectUri } =
++          this.config.oidcAuthConfig;
++        if (!enabled || !issuer || !clientId) {
++          throw error.thirdPartyAccountError();
++        }
++
++        if (code) {
++          // PKCE (RFC 7636): only the browser that started the flow has the
++          // verifier. RFC 9207: an iss in the authorization response has to
++          // name the configured issuer, and has to be there when discovery
++          // says the provider sends one (checked below).
++          const { codeVerifier, iss } = requestPayload;
++          if (!codeVerifier || (iss !== undefined && iss !== issuer)) {
++            throw this.oidcRefusal(
++              codeVerifier
++                ? 'OIDC authorization response names another issuer'
++                : 'OIDC code without a PKCE code_verifier'
++            );
++          }
++          try {
++            const oidcProvider = await this.getOidcProvider();
++            // RFC 9207, section 2.4
++            if (oidcProvider.sendsIss && iss === undefined) {
++              throw new OidcError('OIDC authorization response has no iss');
++            }
++            // RFC 6749 4.1.3: form-encoded, client_secret_post (or no secret
++            // for a public client)
++            const res = await fetch(oidcProvider.tokenEndpoint, {
++              method: 'POST',
++              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
++              body: new URLSearchParams({
++                code,
++                client_id: clientId,
++                ...(clientSecret ? { client_secret: clientSecret } : {}),
++                redirect_uri: redirectUri,
++                grant_type: 'authorization_code',
++                code_verifier: codeVerifier,
++              }).toString(),
++              ...OIDC_FETCH_OPTIONS,
++              signal: AbortSignal.timeout(OIDC_FETCH_TIMEOUT_MS),
++            });
++            const tokenResponse = await res.json().catch(() => ({}));
++            if (!res.ok) {
++              // RFC 6749 5.2: the error code, not its description
++              throw new OidcError('OIDC token endpoint refused the code', {
++                status: res.status,
++                ...(typeof tokenResponse?.error === 'string'
++                  ? { error: tokenResponse.error }
++                  : {}),
++              });
++            }
++            idToken = await this.verifyOidcIdToken(
++              tokenResponse?.id_token,
++              oidcProvider
++            );
++          } catch (err) {
++            this.log.error(
++              'linked_account.code_exchange_error',
++              oidcErrorLog(err)
++            );
++            throw error.thirdPartyAccountError();
++          }
++        }
++        break;
++      }
+     }
+ 
+     if (!idToken) {
+       throw error.thirdPartyAccountError();
+     }
+ 
+-    const userid = idToken.sub;
++    const userid =
++      provider === 'oidc'
++        ? oidcProviderUid(this.config.oidcAuthConfig.issuer, idToken.sub)
++        : idToken.sub;
++    if (provider === 'oidc' && idToken.sub.length > OIDC_SUB_MAX_LENGTH) {
++      throw this.oidcRefusal('OIDC id_token sub is too long');
++    }
+     const email = idToken.email;
+-    const name = idToken.name;
++    let name = idToken.name;
++    if (provider === 'oidc') {
++      // An OpenID Connect provider's email claim is whatever its user record
++      // holds. It is used only as is, and only if the sign-in routes'
++      // validators.email() accepts it: a padded one wouldn't match the
++      // account at that address. A missing email is fine for an existing
++      // link, which is found by issuer and sub; a malformed one is refused
++      // even then.
++      if (
++        email !== undefined &&
++        (typeof email !== 'string' ||
++          email !== email.trim() ||
++          validators.email().validate(email).error !== undefined)
++      ) {
++        throw this.oidcRefusal('OIDC id_token email is not a valid address');
++      }
++      // A name the profile server would refuse is treated as absent, so
++      // that it can't fail the sign-in after the link is made.
++      if (!isUsableOidcDisplayName(name)) {
++        name = undefined;
++      }
++    }
+ 
+     let accountRecord;
+     // Tracks which of the three third-party auth paths we took so the
+@@ -430,6 +743,15 @@ export class LinkedAccountHandler {
+       userid,
+       provider
+     );
++    // The lookup goes through the id column's case-insensitive collation.
++    // The oidc id is lowercase hex, so only an exact match is this user's link.
++    if (
++      provider === 'oidc' &&
++      linkedAccountRecord &&
++      linkedAccountRecord.id !== userid
++    ) {
++      throw this.oidcRefusal('OIDC linked account id is not an exact match');
++    }
+ 
+     if (!linkedAccountRecord) {
+       // Something has gone wrong! We shouldn't hit a case where we have an unlinked without
+@@ -474,7 +796,9 @@ export class LinkedAccountHandler {
+           ...FxaMailerFormat.location(request),
+           ...FxaMailerFormat.device(request),
+           ...FxaMailerFormat.sync(service),
+-          providerName: PROVIDER_NAME[provider],
++          providerName:
++            (provider === 'oidc' && this.config.oidcAuthConfig.name?.trim()) ||
++            PROVIDER_NAME[provider],
+         });
+         request.setMetricsFlowCompleteSignal('account.login', 'login');
+         switch (provider) {
+@@ -568,7 +892,7 @@ export class LinkedAccountHandler {
+         });
+         this.glean.registration.complete(request, {
+           uid: accountRecord.uid,
+-          reason: provider === 'google' ? 'google' : 'apple',
++          reason: provider,
+         });
+         linkedAccountFlow = 'new-account';
+       }
+@@ -597,7 +921,7 @@ export class LinkedAccountHandler {
+       }
+       this.glean.login.complete(request, {
+         uid: accountRecord.uid,
+-        reason: provider === 'google' ? 'google' : 'apple',
++        reason: provider,
+       });
+       linkedAccountFlow = 'existing-linked-account';
+     }
+@@ -672,7 +996,9 @@ export class LinkedAccountHandler {
+   }
+ 
+   async unlinkAccount(request: AuthRequest) {
+-    if (!this.googleAuthClient) {
++    const provider = (request.payload as any).provider.toLowerCase();
++    // A deployment with only its own OpenID Connect provider has no Google client
++    if (!this.googleAuthClient && provider !== 'oidc') {
+       throw error.thirdPartyAccountError();
+     }
+     const sessionToken = request.auth && request.auth.credentials;
+@@ -690,7 +1016,6 @@ export class LinkedAccountHandler {
+       throw error.unverifiedSession();
+     }
+ 
+-    const provider = (request.payload as any).provider.toLowerCase();
+     // TODO: here we'll also delete any session tokens created via a google login
+     await this.db.deleteLinkedAccount(uid, provider);
+     return {
+@@ -754,6 +1079,13 @@ export const linkedAccountRoutes = (
+             idToken: validators.thirdPartyIdToken,
+             provider: validators.thirdPartyProvider,
+             code: validators.thirdPartyOAuthCode,
++            // PKCE code_verifier (RFC 7636 4.1), sent by the oidc provider's flow
++            codeVerifier: isA
++              .string()
++              .regex(/^[A-Za-z0-9\-._~]{43,128}$/)
++              .optional(),
++            // The iss authorization response parameter (RFC 9207), when there is one
++            iss: isA.string().min(1).max(2048).optional(),
+             metricsContext: METRICS_CONTEXT_SCHEMA,
+             service: validators.service.optional(),
+           }),
+diff --git a/packages/fxa-auth-server/lib/routes/utils/oidc.spec.ts b/packages/fxa-auth-server/lib/routes/utils/oidc.spec.ts
+new file mode 100644
+index 0000000000..d115342766
+--- /dev/null
++++ b/packages/fxa-auth-server/lib/routes/utils/oidc.spec.ts
+@@ -0,0 +1,162 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import {
++  configuredOidcAlgs,
++  isAllowedOidcUrl,
++  isPlainProviderName,
++  isUsableOidcDisplayName,
++  oidcProviderUid,
++  withoutUrlCredentials,
++} from './oidc';
++
++describe('isAllowedOidcUrl', () => {
++  it.each([
++    'https://sso.example.org/realms/fxa',
++    'http://localhost:8080/realms/fxa',
++    'http://127.0.0.1:8080/realms/fxa',
++    'http://127.1.2.3/realms/fxa',
++    'http://[::1]:8080/realms/fxa',
++  ])('allows %s', (url) => {
++    expect(isAllowedOidcUrl(url, 'prod')).toBe(true);
++  });
++
++  it.each([
++    'http://sso.example.org/realms/fxa',
++    'http://127.0.0.1.example.org/realms/fxa',
++    'http://localhost.example.org/realms/fxa',
++    // resolved by the system resolver, not pinned to loopback
++    'http://sso.localhost/realms/fxa',
++    'http://[::2]/realms/fxa',
++    'http://10.0.0.1/realms/fxa',
++    'ftp://sso.example.org/realms/fxa',
++    'https://user:pw@sso.example.org/realms/fxa',
++    'https://user@sso.example.org/realms/fxa',
++    'https://:pw@sso.example.org/realms/fxa',
++    'http://user:pw@127.0.0.1:8080/realms/fxa',
++    'not a url',
++    '',
++  ])('refuses %p', (url) => {
++    expect(isAllowedOidcUrl(url, 'prod')).toBe(false);
++  });
++
++  it('refuses a URL with credentials in dev too', () => {
++    expect(isAllowedOidcUrl('http://user:pw@sso.example.org/x', 'dev')).toBe(
++      false
++    );
++  });
++
++  it('allows plain HTTP in dev', () => {
++    expect(isAllowedOidcUrl('http://sso.example.org/realms/fxa', 'dev')).toBe(
++      true
++    );
++    expect(isAllowedOidcUrl('ftp://sso.example.org/realms/fxa', 'dev')).toBe(
++      false
++    );
++  });
++});
++
++describe('oidcProviderUid', () => {
++  const sha256Hex = (value: string) =>
++    require('crypto').createHash('sha256').update(value).digest('hex');
++
++  it('is a hash of the issuer and a hash of the sub, in lowercase hex', () => {
++    // the first 16 hex digits of sha256(issuer), then sha256(sub)
++    expect(oidcProviderUid('https://sso.example.org/realms/fxa', '12')).toBe(
++      `${sha256Hex('https://sso.example.org/realms/fxa').slice(0, 16)}:${sha256Hex('12')}`
++    );
++    expect(oidcProviderUid('https://sso.example.org', 'AbC')).toMatch(
++      /^[0-9a-f]{16}:[0-9a-f]{64}$/
++    );
++  });
++
++  it('gives two subs that differ only in case two ids', () => {
++    expect(
++      oidcProviderUid('https://a.example.org', 'AbC').toLowerCase()
++    ).not.toBe(oidcProviderUid('https://a.example.org', 'abc').toLowerCase());
++  });
++
++  it('gives the same sub of two issuers two ids', () => {
++    expect(oidcProviderUid('https://a.example.org', '12')).not.toBe(
++      oidcProviderUid('https://b.example.org', '12')
++    );
++  });
++});
++
++describe('isPlainProviderName', () => {
++  it.each(['', 'Example SSO', "Ex'ample (SSO) – Zürich"])(
++    'accepts %p',
++    (name) => {
++      expect(isPlainProviderName(name)).toBe(true);
++    }
++  );
++
++  it.each(['<b>SSO</b>', 'A & B', 'say "hi"', 'line\nbreak', 3])(
++    'refuses %p',
++    (name) => {
++      expect(isPlainProviderName(name)).toBe(false);
++    }
++  );
++});
++
++describe('configuredOidcAlgs', () => {
++  it('trims the entries and leaves out empty ones', () => {
++    expect(configuredOidcAlgs(['ES256', ' RS256', ''])).toEqual([
++      'ES256',
++      'RS256',
++    ]);
++    expect(configuredOidcAlgs()).toEqual([]);
++  });
++});
++
++describe('withoutUrlCredentials', () => {
++  it('replaces the user name and password of a URL', () => {
++    expect(
++      withoutUrlCredentials(
++        'Request cannot be constructed from a URL that includes credentials: https://user:pw@sso.example.org/token'
++      )
++    ).toBe(
++      'Request cannot be constructed from a URL that includes credentials: https://[redacted]@sso.example.org/token'
++    );
++    expect(withoutUrlCredentials('see http://a:b@c@host/x and ftp://u@h')).toBe(
++      'see http://[redacted]@host/x and ftp://[redacted]@h'
++    );
++  });
++
++  it('leaves a message without credentials as it is', () => {
++    const message =
++      'getaddrinfo ENOTFOUND sso.example.org, https://sso.example.org/x?a=b@c';
++    expect(withoutUrlCredentials(message)).toBe(message);
++  });
++});
++
++describe('isUsableOidcDisplayName', () => {
++  it.each([
++    'Some One',
++    'Zoë 🦊',
++    'x'.repeat(256),
++    // the replacement character is allowed
++    'Some \uFFFD',
++  ])('accepts %p', (name) => {
++    expect(isUsableOidcDisplayName(name)).toBe(true);
++  });
++
++  it.each([
++    ['a name over 256 characters', 'x'.repeat(257)],
++    ['a name with a newline', 'Some\nOne'],
++    ['a name with a tab', 'Some\tOne'],
++    ['a name with DEL', 'Some\u007FOne'],
++    ['a name with a C1 control', 'Some\u0085One'],
++    ['a name with a line separator', 'Some\u2028One'],
++    ['a name with a private-use character', 'Some\uE000One'],
++    ['a name with a non-character', 'Some\uFFFEOne'],
++    ['an empty name', ''],
++    ['a name of only spaces', '   '],
++    ['a number', 42],
++    ['null', null],
++    ['undefined', undefined],
++  ])('refuses %s', (_case, name) => {
++    expect(isUsableOidcDisplayName(name)).toBe(false);
++  });
++});
+diff --git a/packages/fxa-auth-server/lib/routes/utils/oidc.ts b/packages/fxa-auth-server/lib/routes/utils/oidc.ts
+new file mode 100644
+index 0000000000..73ca5e256e
+--- /dev/null
++++ b/packages/fxa-auth-server/lib/routes/utils/oidc.ts
+@@ -0,0 +1,131 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { createHash } from 'crypto';
++
++// validators.DISPLAY_SAFE_UNICODE_WITH_NON_BMP, repeated here: config/index.ts
++// imports this file, and validators.js would bring the subscriptions code with
++// it into the config.
++const DISPLAY_SAFE_UNICODE_WITH_NON_BMP =
++  // eslint-disable-next-line no-control-regex
++  /^(?:[^\u0000-\u001F\u007F\u0080-\u009F\u2028-\u2029\uE000-\uF8FF\uFFF9-\uFFFC\uFFFE-\uFFFF])*$/;
++
++/**
++ * Whether a URL of the self-hosted OpenID Connect provider (its issuer, token
++ * endpoint or JWKS) may be used. These carry the client secret, the code and
++ * the keys the id_tokens are verified with, so they need HTTPS. Plain HTTP is
++ * only allowed with NODE_ENV=dev or for a loopback host: localhost, an
++ * address in 127.0.0.0/8 or [::1]. A URL with a user name or password is
++ * refused: fetch won't use one, and its error message would repeat them.
++ */
++export function isAllowedOidcUrl(value: string, env?: string): boolean {
++  let url: URL;
++  try {
++    url = new URL(value);
++  } catch {
++    return false;
++  }
++  if (url.username || url.password) {
++    return false;
++  }
++  if (url.protocol === 'https:') {
++    return true;
++  }
++  if (url.protocol !== 'http:') {
++    return false;
++  }
++  return env === 'dev' || isLoopbackHost(url.hostname);
++}
++
++// Not *.localhost: browsers keep those names on loopback, but the auth server
++// resolves them through the system resolver, which may send them to DNS or to
++// an /etc/hosts entry for another host, and the secret would go there over
++// plain HTTP. (The content server's check keeps *.localhost, since it is
++// about the authorization endpoint, which the browser resolves.)
++function isLoopbackHost(hostname: string): boolean {
++  return (
++    hostname === 'localhost' ||
++    hostname === '[::1]' ||
++    /^127(\.\d{1,3}){3}$/.test(hostname)
++  );
++}
++
++// The id_token signature algorithms that may be used with the provider's
++// JWKS: asymmetric only, never "none" or an HMAC.
++export const OIDC_ASYMMETRIC_ALGS = [
++  'RS256',
++  'RS384',
++  'RS512',
++  'PS256',
++  'PS384',
++  'PS512',
++  'ES256',
++  'ES384',
++  'ES512',
++  'EdDSA',
++];
++
++/**
++ * The configured id_token algorithms, trimmed ("RS256, ES256" in the
++ * environment comes as ["RS256", " ES256"]), without empty entries.
++ */
++export function configuredOidcAlgs(algs: readonly string[] = []): string[] {
++  return algs.map((alg) => alg.trim()).filter(Boolean);
++}
++
++/**
++ * A message for the log, with the user name and password of any URL in it
++ * replaced, in case one ever gets past isAllowedOidcUrl.
++ */
++export function withoutUrlCredentials(message: string): string {
++  return message.replace(
++    /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/gi,
++    '$1[redacted]@'
++  );
++}
++
++function sha256Hex(value: string): string {
++  return createHash('sha256').update(value).digest('hex');
++}
++
++/**
++ * The id stored for a link to the OpenID Connect provider. A `sub` is only
++ * unique per issuer (OpenID Connect Core 1.0, section 2), so the id starts
++ * with a hash of the issuer: after a change of issuer, the old links can't
++ * match the new provider's users. The sub itself is stored as its SHA-256 in
++ * lowercase hex, because linkedAccounts.id has a case-insensitive, PAD SPACE
++ * collation: a raw "AbC" would match the link of "abc". The id is 81
++ * characters, whatever the length of the sub.
++ */
++export function oidcProviderUid(issuer: string, sub: string): string {
++  return `${sha256Hex(issuer).slice(0, 16)}:${sha256Hex(sub)}`;
++}
++
++/** Plain text, safe in an email, a header and the UI */
++export function isPlainProviderName(value: unknown): boolean {
++  return (
++    typeof value === 'string' &&
++    // eslint-disable-next-line no-control-regex
++    !/[<>&"\u0000-\u001f\u007f]/.test(value)
++  );
++}
++
++// The profile server's rule for a display name (fxa-profile-server,
++// lib/routes/display_name/post-from-auth-server.js): at most 256 characters,
++// all matching DISPLAY_SAFE_UNICODE_WITH_NON_BMP (the same set).
++const DISPLAY_NAME_MAX_LENGTH = 256;
++
++/**
++ * Whether the provider's `name` claim can be the account's display name: a
++ * non-empty string that the profile server accepts. Any other name is treated
++ * as absent, so the sign-in doesn't depend on it.
++ */
++export function isUsableOidcDisplayName(value: unknown): value is string {
++  return (
++    typeof value === 'string' &&
++    value.trim() !== '' &&
++    value.length <= DISPLAY_NAME_MAX_LENGTH &&
++    DISPLAY_SAFE_UNICODE_WITH_NON_BMP.test(value)
++  );
++}
+diff --git a/packages/fxa-auth-server/lib/routes/validators.js b/packages/fxa-auth-server/lib/routes/validators.js
+index 4c60e8d80c..d41f0eecf7 100644
+--- a/packages/fxa-auth-server/lib/routes/validators.js
++++ b/packages/fxa-auth-server/lib/routes/validators.js
+@@ -629,7 +629,7 @@ module.exports.newsletters = isA
+ module.exports.thirdPartyProvider = isA
+   .string()
+   .max(256)
+-  .allow('google', 'apple')
++  .allow('google', 'apple', 'oidc')
+   .required();
+ 
+ module.exports.thirdPartyIdToken = module.exports.jwt.optional();
+diff --git a/packages/fxa-content-server/server/lib/amplitude.js b/packages/fxa-content-server/server/lib/amplitude.js
+index 6daa853772..14e1ff2146 100644
+--- a/packages/fxa-content-server/server/lib/amplitude.js
++++ b/packages/fxa-content-server/server/lib/amplitude.js
+@@ -833,7 +833,7 @@ const FUZZY_EVENTS = new Map([
+     },
+   ],
+   [
+-    /^flow\.?(apple|google)?\.(deeplink|oauth-start|oauth-complete|signin-complete)$/,
++    /^flow\.?(apple|google|oidc)?\.(deeplink|oauth-start|oauth-complete|signin-complete)$/,
+     {
+       group: GROUPS.thirdPartyAuth,
+       event: (eventCategory, eventTarget) => {
+diff --git a/packages/fxa-content-server/server/lib/configuration.js b/packages/fxa-content-server/server/lib/configuration.js
+index f6cdeba3ab..a197ea1895 100644
+--- a/packages/fxa-content-server/server/lib/configuration.js
++++ b/packages/fxa-content-server/server/lib/configuration.js
+@@ -397,6 +397,51 @@ const conf = (module.exports = convict({
+       doc: 'Google auth token endpoint',
+     },
+   },
++  oidcAuthConfig: {
++    enabled: {
++      default: false,
++      env: 'OIDC_AUTH_ENABLED',
++      format: 'switch',
++      doc: 'Show the "Continue with <name>" button of a self-hosted OpenID Connect provider (provider "oidc"). It needs a client id and an authorization endpoint, and the auth server needs its own oidcAuthConfig, from the same OIDC_AUTH_* variables. Off when empty, 0, false, no or off (any case), any other value is on; the auth server reads OIDC_AUTH_ENABLED the same way. See the auth server\'s OIDC_AUTH_ENABLED for the email-linking warning',
++    },
++    name: {
++      default: '',
++      env: 'OIDC_AUTH_NAME',
++      format: String,
++      doc: 'Provider name, shown in the localized "Continue with <name>" and in the linked accounts settings ("single sign-on" when empty). Plain text, without < > & " or control characters. Set the same name as the auth server',
++    },
++    logoUrl: {
++      default: '',
++      env: 'OIDC_AUTH_LOGO_URL',
++      format: String,
++      doc: 'Image for the button and the linked accounts settings, best a same-origin path. Another origin has to be in CSP_ALLOWED_IMG_SOURCES, which replaces the default list (repeat its entries), and that host sees the IP address of every visitor of the sign-in page',
++    },
++    clientId: {
++      default: '',
++      env: 'OIDC_AUTH_CLIENT_ID',
++      format: String,
++      doc: 'Client id at the provider',
++    },
++    redirectUri: {
++      default:
++        'http://localhost:3030/post_verify/third_party_auth/callback?provider=oidc',
++      env: 'OIDC_AUTH_REDIRECT_URI',
++      format: String,
++      doc: "Redirect uri registered at the provider; its provider=oidc tells the callback page the provider. It must be the same as the auth server's OIDC_AUTH_REDIRECT_URI, or the code exchange fails",
++    },
++    authorizationEndpoint: {
++      default: '',
++      env: 'OIDC_AUTH_AUTHORIZATION_ENDPOINT',
++      format: String,
++      doc: "The provider's authorization endpoint (authorization_endpoint of its discovery document). Needs HTTPS, except on a loopback host (localhost, *.localhost, 127.0.0.0/8 or [::1]) or with NODE_ENV=development, and may not include a user name or password",
++    },
++    scope: {
++      default: 'openid email',
++      env: 'OIDC_AUTH_SCOPE',
++      format: String,
++      doc: "Scopes requested, space-separated; openid and email are needed. A name claim in the id_token (from profile, which some providers such as Keycloak include by default) replaces the account's display name when an existing account is linked, as with Google",
++    },
++  },
+   appleAuthConfig: {
+     enabled: {
+       default: true,
+@@ -1067,6 +1112,50 @@ if (conf.has('http_proxy.port')) {
+   process.env.HTTPS_PROXY_PORT = conf.get('http_proxy.port');
+ }
+ 
++// The sign-in page sends the browser to the oidc provider's authorization
++// endpoint, so it needs HTTPS outside development (a provider on a loopback
++// host is fine). Unlike the auth server's check, this one counts *.localhost
++// as loopback: the browser resolves this URL, and browsers keep those names
++// on loopback. The URL is in every visitor's page, so it can't hold a user
++// name or password. The provider's name ends up in the page.
++if (conf.get('oidcAuthConfig.enabled')) {
++  const { name, authorizationEndpoint } = conf.get('oidcAuthConfig');
++  if (authorizationEndpoint) {
++    let endpoint;
++    try {
++      endpoint = new URL(authorizationEndpoint);
++    } catch (e) {
++      endpoint = undefined;
++    }
++    const loopback =
++      !!endpoint &&
++      (endpoint.hostname === 'localhost' ||
++        endpoint.hostname.endsWith('.localhost') ||
++        endpoint.hostname === '[::1]' ||
++        /^127(\.\d{1,3}){3}$/.test(endpoint.hostname));
++    if (
++      !endpoint ||
++      endpoint.username ||
++      endpoint.password ||
++      !(
++        endpoint.protocol === 'https:' ||
++        (endpoint.protocol === 'http:' &&
++          (loopback || conf.get('env') === 'development'))
++      )
++    ) {
++      throw new Error(
++        "Config 'oidcAuthConfig.authorizationEndpoint' must be an https URL without a user name or password (http only on a loopback host or with NODE_ENV=development)"
++      );
++    }
++  }
++  // eslint-disable-next-line no-control-regex
++  if (/[<>&"\u0000-\u001f\u007f]/.test(name)) {
++    throw new Error(
++      "Config 'oidcAuthConfig.name' must be plain text, without < > & \" or control characters"
++    );
++  }
++}
++
+ // TODO: convict 6+ doesn't like the schema definition we've got
+ // for `scopedKeys.validation`. It doesn't cause runtime problems
+ // but fails validation. We should change it to pass validation.
+diff --git a/packages/fxa-content-server/server/lib/configuration.test.js b/packages/fxa-content-server/server/lib/configuration.test.js
+index 09e665a016..bc60fa6ec2 100644
+--- a/packages/fxa-content-server/server/lib/configuration.test.js
++++ b/packages/fxa-content-server/server/lib/configuration.test.js
+@@ -9,7 +9,17 @@ const fs = require('node:fs');
+ const os = require('node:os');
+ const path = require('node:path');
+ 
+-const PROVIDER_ENV = ['GOOGLE_AUTH_ENABLED', 'APPLE_AUTH_ENABLED'];
++const PROVIDER_ENV = [
++  'GOOGLE_AUTH_ENABLED',
++  'APPLE_AUTH_ENABLED',
++  'OIDC_AUTH_ENABLED',
++  'OIDC_AUTH_NAME',
++  'OIDC_AUTH_LOGO_URL',
++  'OIDC_AUTH_CLIENT_ID',
++  'OIDC_AUTH_REDIRECT_URI',
++  'OIDC_AUTH_AUTHORIZATION_ENDPOINT',
++  'OIDC_AUTH_SCOPE',
++];
+ const GOOGLE_AUTH = 'https://accounts.google.com';
+ const APPLE_AUTH = 'https://appleid.apple.com';
+ 
+@@ -130,5 +140,100 @@ describe('configuration', () => {
+       assert.ok(!formAction(config).includes(GOOGLE_AUTH));
+       assert.ok(formAction(config).includes(APPLE_AUTH));
+     });
++
++    it('leaves the OpenID Connect provider off by default', () => {
++      const config = loadWithEnv({});
++      assert.strictEqual(config.get('oidcAuthConfig.enabled'), false);
++      assert.strictEqual(config.get('oidcAuthConfig.scope'), 'openid email');
++    });
++
++    it('reads the OpenID Connect provider from the environment', () => {
++      const config = loadWithEnv({
++        OIDC_AUTH_ENABLED: 'true',
++        OIDC_AUTH_NAME: 'Example SSO',
++        OIDC_AUTH_LOGO_URL: '/images/sso.svg',
++        OIDC_AUTH_CLIENT_ID: 'fxa',
++        OIDC_AUTH_AUTHORIZATION_ENDPOINT: 'https://sso.example.org/auth',
++        OIDC_AUTH_SCOPE: 'openid email profile',
++      });
++      assert.deepStrictEqual(
++        { ...config.get('oidcAuthConfig'), redirectUri: undefined },
++        {
++          enabled: true,
++          name: 'Example SSO',
++          logoUrl: '/images/sso.svg',
++          clientId: 'fxa',
++          redirectUri: undefined,
++          authorizationEndpoint: 'https://sso.example.org/auth',
++          scope: 'openid email profile',
++        }
++      );
++    });
++
++    for (const value of ['', '0', 'no', 'off']) {
++      it(`leaves the OpenID Connect provider off with ${JSON.stringify(
++        value
++      )}`, () => {
++        const config = loadWithEnv({ OIDC_AUTH_ENABLED: value });
++        assert.strictEqual(config.get('oidcAuthConfig.enabled'), false);
++      });
++    }
++
++    for (const endpoint of [
++      'https://sso.example.org/auth',
++      'http://localhost:8080/auth',
++      'http://127.0.0.1:8080/auth',
++      // the browser resolves this one, and keeps *.localhost on loopback
++      'http://sso.localhost:8080/auth',
++    ]) {
++      it(`accepts the authorization endpoint ${endpoint}`, () => {
++        const config = loadWithEnv({
++          OIDC_AUTH_ENABLED: 'true',
++          OIDC_AUTH_AUTHORIZATION_ENDPOINT: endpoint,
++        });
++        assert.strictEqual(
++          config.get('oidcAuthConfig.authorizationEndpoint'),
++          endpoint
++        );
++      });
++    }
++
++    for (const endpoint of [
++      'http://sso.example.org/auth',
++      'not a url',
++      'https://user:secret@sso.example.org/auth',
++      'https://user@sso.example.org/auth',
++    ]) {
++      it(`refuses the authorization endpoint ${endpoint}`, () => {
++        assert.throws(
++          () =>
++            loadWithEnv({
++              OIDC_AUTH_ENABLED: 'true',
++              OIDC_AUTH_AUTHORIZATION_ENDPOINT: endpoint,
++            }),
++          /authorizationEndpoint' must be an https URL/
++        );
++      });
++    }
++
++    it('accepts an http authorization endpoint in development', () => {
++      const config = loadWithEnv({
++        NODE_ENV: 'development',
++        OIDC_AUTH_ENABLED: 'true',
++        OIDC_AUTH_AUTHORIZATION_ENDPOINT: 'http://sso.example.org/auth',
++      });
++      assert.strictEqual(config.get('oidcAuthConfig.enabled'), true);
++    });
++
++    it('refuses a provider name with markup', () => {
++      assert.throws(
++        () =>
++          loadWithEnv({
++            OIDC_AUTH_ENABLED: 'true',
++            OIDC_AUTH_NAME: '<b>SSO</b>',
++          }),
++        /oidcAuthConfig.name' must be plain text/
++      );
++    });
+   });
+ });
+diff --git a/packages/fxa-content-server/server/lib/settings.js b/packages/fxa-content-server/server/lib/settings.js
+index db350519a1..062681da9d 100644
+--- a/packages/fxa-content-server/server/lib/settings.js
++++ b/packages/fxa-content-server/server/lib/settings.js
+@@ -102,6 +102,7 @@ const settingsConfig = {
+   },
+   googleAuthConfig: config.get('googleAuthConfig'),
+   appleAuthConfig: config.get('appleAuthConfig'),
++  oidcAuthConfig: config.get('oidcAuthConfig'),
+   brandMessagingMode: config.get('brandMessagingMode'),
+   glean: { ...config.get('glean'), appDisplayVersion: config.get('version') },
+   redirectAllowlist: config.get('redirect_check.allow_list'),
+diff --git a/packages/fxa-settings/src/components/AlternativeAuthOptions/index.test.tsx b/packages/fxa-settings/src/components/AlternativeAuthOptions/index.test.tsx
+index 184373b1d9..fabd92f256 100644
+--- a/packages/fxa-settings/src/components/AlternativeAuthOptions/index.test.tsx
++++ b/packages/fxa-settings/src/components/AlternativeAuthOptions/index.test.tsx
+@@ -5,6 +5,7 @@
+ import { screen } from '@testing-library/react';
+ import userEvent from '@testing-library/user-event';
+ import { renderWithLocalizationProvider } from 'fxa-react/lib/test-utils/localizationProvider';
++import * as ReactUtils from 'fxa-react/lib/utils';
+ import { Subject } from './mocks';
+ import { getDefault } from '../../lib/config';
+ 
+@@ -96,6 +97,58 @@ describe('AlternativeAuthOptions', () => {
+       expect(container).toBeEmptyDOMElement();
+     });
+ 
++    it('renders the separator and the button of an enabled OpenID Connect provider alone', async () => {
++      const { oidcAuthConfig } = getDefault();
++      renderWithLocalizationProvider(
++        <Subject
++          config={{
++            ...noProviders,
++            oidcAuthConfig: {
++              ...oidcAuthConfig,
++              enabled: true,
++              name: 'Example SSO',
++              clientId: 'fxa',
++              authorizationEndpoint: 'https://sso.example.org/auth',
++            },
++          }}
++        />
++      );
++      expect(screen.getByText('or')).toBeInTheDocument();
++      await screen.findByRole('button', { name: 'Continue with Example SSO' });
++    });
++
++    it('passes onContinueWithOidc to the OpenID Connect button', async () => {
++      const user = userEvent.setup();
++      const hardNavigateSpy = jest
++        .spyOn(ReactUtils, 'hardNavigate')
++        .mockImplementation(() => {});
++      const onContinueWithOidc = jest.fn();
++      const { oidcAuthConfig } = getDefault();
++      renderWithLocalizationProvider(
++        <Subject
++          onContinueWithOidc={onContinueWithOidc}
++          config={{
++            ...noProviders,
++            oidcAuthConfig: {
++              ...oidcAuthConfig,
++              enabled: true,
++              name: 'Example SSO',
++              clientId: 'fxa',
++              authorizationEndpoint: 'https://sso.example.org/auth',
++            },
++          }}
++        />
++      );
++
++      await user.click(
++        await screen.findByRole('button', { name: 'Continue with Example SSO' })
++      );
++
++      expect(onContinueWithOidc).toHaveBeenCalledTimes(1);
++      hardNavigateSpy.mockRestore();
++      sessionStorage.clear();
++    });
++
+     it('still renders the passkey button when no provider is enabled', () => {
+       renderWithLocalizationProvider(
+         <Subject
+diff --git a/packages/fxa-settings/src/components/AlternativeAuthOptions/index.tsx b/packages/fxa-settings/src/components/AlternativeAuthOptions/index.tsx
+index 181fa12a6c..55173dc755 100644
+--- a/packages/fxa-settings/src/components/AlternativeAuthOptions/index.tsx
++++ b/packages/fxa-settings/src/components/AlternativeAuthOptions/index.tsx
+@@ -6,7 +6,7 @@ import React from 'react';
+ import { FtlMsg } from 'fxa-react/lib/utils';
+ import { QueryParams } from '../..';
+ import ButtonPasskeySignin from '../ButtonPasskeySignin';
+-import ThirdPartyAuth from '../ThirdPartyAuth';
++import ThirdPartyAuth, { isOidcAuthConfigured } from '../ThirdPartyAuth';
+ import { useConfig } from '../../models';
+ 
+ export interface PasskeySignInBinding {
+@@ -27,6 +27,7 @@ export interface AlternativeAuthOptionsProps {
+   disabled?: boolean;
+   onContinueWithGoogle?: () => void;
+   onContinueWithApple?: () => void;
++  onContinueWithOidc?: () => void;
+ }
+ 
+ const AlternativeAuthOptions = ({
+@@ -40,12 +41,15 @@ const AlternativeAuthOptions = ({
+   disabled = false,
+   onContinueWithGoogle,
+   onContinueWithApple,
++  onContinueWithOidc,
+ }: AlternativeAuthOptionsProps) => {
+-  const { googleAuthConfig, appleAuthConfig } = useConfig();
++  const { googleAuthConfig, appleAuthConfig, oidcAuthConfig } = useConfig();
+   const renderPasskey = showPasskeySignin && !!passkeySignIn;
+   const renderThirdPartyAuth =
+     showThirdPartyAuth &&
+-    (!!googleAuthConfig.enabled || !!appleAuthConfig.enabled);
++    (!!googleAuthConfig.enabled ||
++      !!appleAuthConfig.enabled ||
++      isOidcAuthConfigured(oidcAuthConfig));
+   const hasContent = renderPasskey || renderThirdPartyAuth;
+ 
+   if (!hasContent) {
+@@ -88,6 +92,7 @@ const AlternativeAuthOptions = ({
+               disabled,
+               onContinueWithGoogle,
+               onContinueWithApple,
++              onContinueWithOidc,
+             }}
+           />
+         )}
+diff --git a/packages/fxa-settings/src/components/Settings/LinkedAccounts/LinkedAccount.tsx b/packages/fxa-settings/src/components/Settings/LinkedAccounts/LinkedAccount.tsx
+index c2c4c20de9..152ee53f90 100644
+--- a/packages/fxa-settings/src/components/Settings/LinkedAccounts/LinkedAccount.tsx
++++ b/packages/fxa-settings/src/components/Settings/LinkedAccounts/LinkedAccount.tsx
+@@ -6,7 +6,7 @@ import { Localized } from '@fluent/react';
+ import { ReactComponent as GoogleIcon } from './google.svg';
+ import { ReactComponent as AppleIcon } from './apple.svg';
+ import { Modal } from '../Modal';
+-import { useAccount, useFtlMsgResolver } from '../../../models';
++import { useAccount, useConfig, useFtlMsgResolver } from '../../../models';
+ import { useBooleanState } from 'fxa-react/lib/hooks';
+ import { useLocation } from 'react-router';
+ import { useNavigateWithQuery } from '../../../lib/hooks';
+@@ -23,6 +23,7 @@ export function LinkedAccount({
+   providerId: LinkedAccountProviderIds;
+ }) {
+   const account = useAccount();
++  const { oidcAuthConfig } = useConfig();
+   const ftlMsgResolver = useFtlMsgResolver();
+   const navigateWithQuery = useNavigateWithQuery();
+   const location = useLocation() as ReturnType<typeof useLocation> & {
+@@ -121,12 +122,25 @@ export function LinkedAccount({
+             {providerId === 2 && (
+               <AppleIcon role="img" aria-label="Apple" className="mono-icon" />
+             )}
++            {providerId === 3 && oidcAuthConfig?.logoUrl && (
++              <img
++                src={oidcAuthConfig.logoUrl}
++                alt=""
++                className="w-6 h-6 object-contain"
++              />
++            )}
+           </span>
+           <div className="flex flex-col flex-5 mobileLandscape:items-center mobileLandscape:flex-row justify-center">
+             <div className="flex flex-col mobileLandscape:flex-2">
+               <p className="text-xs break-word" data-testid="provider-name">
+                 {providerId === 1 && 'Google'}
+                 {providerId === 2 && 'Apple'}
++                {providerId === 3 &&
++                  (oidcAuthConfig?.name?.trim() ||
++                    ftlMsgResolver.getMsg(
++                      'la-oidc-default-name',
++                      'Single sign-on'
++                    ))}
+               </p>
+             </div>
+           </div>
+diff --git a/packages/fxa-settings/src/components/Settings/LinkedAccounts/en.ftl b/packages/fxa-settings/src/components/Settings/LinkedAccounts/en.ftl
+index 830d496baa..8da4c85235 100644
+--- a/packages/fxa-settings/src/components/Settings/LinkedAccounts/en.ftl
++++ b/packages/fxa-settings/src/components/Settings/LinkedAccounts/en.ftl
+@@ -5,6 +5,8 @@ la-description = You have authorized access to the following accounts.
+ la-unlink-button = Unlink
+ la-unlink-account-button = Unlink
+ la-set-password-button = Set Password
++# The name of a linked sign-in provider set up by the people running this site, when they gave it no name
++la-oidc-default-name = Single sign-on
+ la-unlink-heading = Unlink from third party account
+ la-unlink-content-3 = Are you sure you want to unlink your account? Unlinking your account does not automatically sign you out of your Connected Services. To do that, you will need to manually sign out from the Connected Services section.
+ la-unlink-content-4 = Before unlinking your account, you must set a password. Without a password, there is no way for you to log in after unlinking your account.
+diff --git a/packages/fxa-settings/src/components/Settings/LinkedAccounts/index.test.tsx b/packages/fxa-settings/src/components/Settings/LinkedAccounts/index.test.tsx
+index 423e225819..037b3c77b2 100644
+--- a/packages/fxa-settings/src/components/Settings/LinkedAccounts/index.test.tsx
++++ b/packages/fxa-settings/src/components/Settings/LinkedAccounts/index.test.tsx
+@@ -11,6 +11,7 @@ import { MOCK_LINKED_ACCOUNTS } from '../LinkedAccounts/mocks';
+ import { LinkedAccountProviderIds } from '../../../lib/types';
+ import { withLocalizationProvider } from 'fxa-react/lib/test-utils/localizationProvider';
+ import GleanMetrics from '../../../lib/glean';
++import { getDefault } from '../../../lib/config';
+ 
+ jest.mock('../../../lib/glean', () => ({
+   __esModule: true,
+@@ -92,6 +93,75 @@ describe('#integration - Linked Accounts', () => {
+     expect(await screen.findByText('Google')).toBeTruthy();
+   });
+ 
++  it('shows the configured name and logo of an OpenID Connect provider', async () => {
++    const account = {
++      hasPassword: true,
++      linkedAccounts: [
++        { providerId: LinkedAccountProviderIds.Oidc, authAt: 1, enabled: true },
++      ],
++    } as unknown as Account;
++    const config = getDefault();
++    config.oidcAuthConfig = {
++      ...config.oidcAuthConfig,
++      enabled: true,
++      name: 'Example SSO',
++      logoUrl: '/images/sso.svg',
++    };
++    renderWithRouter(
++      <AppContext.Provider value={mockAppContext({ account, config })}>
++        <LinkedAccounts />
++      </AppContext.Provider>
++    );
++
++    expect(await screen.findByTestId('provider-name')).toHaveTextContent(
++      'Example SSO'
++    );
++    expect(
++      screen.getByTestId('settings-linked-account').querySelector('img')
++    ).toHaveAttribute('src', '/images/sso.svg');
++  });
++
++  it('falls back to a generic name for an OpenID Connect provider without one', async () => {
++    const account = {
++      hasPassword: true,
++      linkedAccounts: [
++        { providerId: LinkedAccountProviderIds.Oidc, authAt: 1, enabled: true },
++      ],
++    } as unknown as Account;
++    renderWithRouter(
++      <AppContext.Provider value={mockAppContext({ account })}>
++        <LinkedAccounts />
++      </AppContext.Provider>
++    );
++
++    expect(await screen.findByTestId('provider-name')).toHaveTextContent(
++      'Single sign-on'
++    );
++  });
++
++  it('shows one entry for several links to the same provider', async () => {
++    // e.g. links to an OpenID Connect provider before and after an issuer change
++    const consoleError = jest.spyOn(console, 'error');
++    const account = {
++      hasPassword: true,
++      linkedAccounts: [
++        { providerId: LinkedAccountProviderIds.Oidc, authAt: 1, enabled: true },
++        { providerId: LinkedAccountProviderIds.Oidc, authAt: 2, enabled: true },
++      ],
++    } as unknown as Account;
++    renderWithRouter(
++      <AppContext.Provider value={mockAppContext({ account })}>
++        <LinkedAccounts />
++      </AppContext.Provider>
++    );
++
++    expect(
++      await screen.findAllByTestId('settings-linked-account')
++    ).toHaveLength(1);
++    expect(consoleError.mock.calls.flat().join(' ')).not.toContain('same key');
++    consoleError.mockRestore();
++  });
++
+   it('does not render linked accounts section if no linked accounts', async () => {
+     const account = {
+       linkedAccounts: [],
+diff --git a/packages/fxa-settings/src/components/Settings/LinkedAccounts/index.tsx b/packages/fxa-settings/src/components/Settings/LinkedAccounts/index.tsx
+index d8d6dd5ba6..fbed564733 100644
+--- a/packages/fxa-settings/src/components/Settings/LinkedAccounts/index.tsx
++++ b/packages/fxa-settings/src/components/Settings/LinkedAccounts/index.tsx
+@@ -10,6 +10,11 @@ import { LinkedAccount } from './LinkedAccount';
+ export const LinkedAccounts = forwardRef<HTMLDivElement>((_, ref) => {
+   const account = useAccount();
+   const linkedAccounts = account.linkedAccounts;
++  // One entry per provider: an account can have several links to one (an
++  // oidc link per issuer, say), and unlinking removes them all.
++  const providerIds = Array.from(
++    new Set(linkedAccounts.map(({ providerId }) => providerId))
++  );
+ 
+   return (
+     <>
+@@ -30,11 +35,8 @@ export const LinkedAccounts = forwardRef<HTMLDivElement>((_, ref) => {
+               </Localized>
+             </div>
+ 
+-            {linkedAccounts.map((linkedAccount) => (
+-              <LinkedAccount
+-                key={linkedAccount.providerId}
+-                providerId={linkedAccount.providerId}
+-              />
++            {providerIds.map((providerId) => (
++              <LinkedAccount key={providerId} providerId={providerId} />
+             ))}
+           </div>
+         </section>
+diff --git a/packages/fxa-settings/src/components/ThirdPartyAuth/en.ftl b/packages/fxa-settings/src/components/ThirdPartyAuth/en.ftl
+index a8d516ad35..125e48456e 100644
+--- a/packages/fxa-settings/src/components/ThirdPartyAuth/en.ftl
++++ b/packages/fxa-settings/src/components/ThirdPartyAuth/en.ftl
+@@ -8,3 +8,10 @@ third-party-auth-options-or = or
+ 
+ continue-with-google-button = Continue with { -brand-google }
+ continue-with-apple-button = Continue with { -brand-apple }
++# Button of a sign-in provider set up by the people running this site (OpenID Connect single sign-on)
++# $providerName (String) - the provider's name, as they configured it, e.g. "Example SSO"
++continue-with-oidc-button = Continue with { $providerName }
++# Button of a sign-in provider set up by the people running this site, when they gave it no name
++continue-with-oidc-default-button = Continue with single sign-on
++# Shown under a sign-in provider's button that can't be used, because this site was opened without HTTPS
++third-party-auth-needs-secure-context = This sign-in option needs a secure (HTTPS) connection to this site.
+diff --git a/packages/fxa-settings/src/components/ThirdPartyAuth/index.test.tsx b/packages/fxa-settings/src/components/ThirdPartyAuth/index.test.tsx
+index 0142b96bfa..5aedf3533d 100644
+--- a/packages/fxa-settings/src/components/ThirdPartyAuth/index.test.tsx
++++ b/packages/fxa-settings/src/components/ThirdPartyAuth/index.test.tsx
+@@ -7,6 +7,11 @@ import userEvent from '@testing-library/user-event';
+ import { renderWithLocalizationProvider } from 'fxa-react/lib/test-utils/localizationProvider';
+ import * as ReactUtils from 'fxa-react/lib/utils';
+ import { Subject } from './mocks';
++import {
++  THIRD_PARTY_AUTH_CODE_VERIFIER_KEY,
++  THIRD_PARTY_AUTH_NONCE_KEY,
++} from '../../models/integrations/third-party-auth-callback-integration';
++import { createHash } from 'crypto';
+ import { getDefault } from '../../lib/config';
+ 
+ const mockStartGoogleAuthFromIndex = jest.fn();
+@@ -78,6 +83,7 @@ describe('ThirdPartyAuthComponent', () => {
+   afterEach(() => {
+     hardNavigateSpy.mockRestore();
+     jest.clearAllMocks();
++    sessionStorage.clear();
+   });
+ 
+   it('renders', async () => {
+@@ -256,6 +262,246 @@ describe('ThirdPartyAuthComponent', () => {
+     });
+   });
+ 
++  describe('oidc provider', () => {
++    const { oidcAuthConfig } = getDefault();
++    const oidc = {
++      ...oidcAuthConfig,
++      enabled: true,
++      name: 'Example SSO',
++      clientId: 'fxa',
++      redirectUri:
++        'https://accounts.example.org/post_verify/third_party_auth/callback?provider=oidc',
++      authorizationEndpoint: 'https://sso.example.org/auth',
++    };
++
++    it('is not shown by default', async () => {
++      renderWith();
++      await screen.findByLabelText('Continue with Google');
++      expect(screen.getAllByRole('button')).toHaveLength(2);
++    });
++
++    it.each([
++      ['an authorization endpoint', { authorizationEndpoint: '' }],
++      ['a client id', { clientId: '' }],
++    ])('is not shown without %s', async (_case, overrides) => {
++      renderWith({
++        config: { oidcAuthConfig: { ...oidc, ...overrides } },
++      });
++      await screen.findByLabelText('Continue with Google');
++      expect(screen.getAllByRole('button')).toHaveLength(2);
++    });
++
++    it.each(['', '  '])(
++      'falls back to a generic label when the name is %p',
++      async (name) => {
++        renderWith({ config: { oidcAuthConfig: { ...oidc, name } } });
++
++        const button = await screen.findByRole('button', {
++          name: 'Continue with single sign-on',
++        });
++        expect(button).toHaveTextContent('Continue with single sign-on');
++      }
++    );
++
++    it('shows the configured name in the localized label, and the logo', async () => {
++      renderWith({
++        config: {
++          oidcAuthConfig: { ...oidc, logoUrl: '/images/sso.svg' },
++        },
++      });
++
++      const button = await screen.findByRole('button', {
++        name: 'Continue with Example SSO',
++      });
++      expect(button).toHaveTextContent('Continue with Example SSO');
++      expect(button.querySelector('img')).toHaveAttribute(
++        'src',
++        '/images/sso.svg'
++      );
++    });
++
++    it('shows no logo when none is configured', async () => {
++      renderWith({ config: { oidcAuthConfig: oidc } });
++
++      const button = await screen.findByRole('button', {
++        name: 'Continue with Example SSO',
++      });
++      expect(button.querySelector('img')).toBeNull();
++    });
++
++    it('starts an authorization code flow with the configured scopes and PKCE', async () => {
++      const user = userEvent.setup();
++      renderWith({
++        flowQueryParams: { flowId: '123' },
++        config: {
++          oidcAuthConfig: { ...oidc, scope: 'openid email profile' },
++        },
++      });
++
++      await user.click(
++        await screen.findByRole('button', { name: 'Continue with Example SSO' })
++      );
++
++      await waitFor(() => {
++        expect(hardNavigateSpy).toHaveBeenCalled();
++      });
++      const codeVerifier = sessionStorage.getItem(
++        THIRD_PARTY_AUTH_CODE_VERIFIER_KEY
++      );
++      expect(codeVerifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
++      // the state carries the single-use nonce the click stored
++      const nonce = sessionStorage.getItem(THIRD_PARTY_AUTH_NONCE_KEY);
++      expect(nonce).toMatch(/^[0-9a-f]{32}$/);
++      expect(hardNavigateSpy).toHaveBeenCalledWith(
++        'https://sso.example.org/auth',
++        {
++          state: encodeURIComponent(
++            `http://localhost/?flowId=123&tpaNonce=${nonce}`
++          ),
++          client_id: 'fxa',
++          scope: 'openid email profile',
++          redirect_uri: oidc.redirectUri,
++          response_type: 'code',
++          code_challenge: createHash('sha256')
++            .update(codeVerifier!)
++            .digest('base64url'),
++          code_challenge_method: 'S256',
++        },
++        false,
++        false,
++        0
++      );
++    });
++
++    it("calls onContinueWithOidc, and not the other providers' callbacks, on click", async () => {
++      const user = userEvent.setup();
++      const onContinueWithOidc = jest.fn();
++      renderWith({
++        onContinueWithApple,
++        onContinueWithGoogle,
++        onContinueWithOidc,
++        config: { oidcAuthConfig: oidc },
++      });
++
++      await user.click(
++        await screen.findByRole('button', { name: 'Continue with Example SSO' })
++      );
++
++      expect(onContinueWithOidc).toHaveBeenCalledTimes(1);
++      expect(onContinueWithGoogle).not.toHaveBeenCalled();
++      expect(onContinueWithApple).not.toHaveBeenCalled();
++      await waitFor(() => expect(hardNavigateSpy).toHaveBeenCalled());
++    });
++
++    it('uses a new code_verifier for each flow', async () => {
++      const user = userEvent.setup();
++      renderWith({ config: { oidcAuthConfig: oidc } });
++      const button = await screen.findByRole('button', {
++        name: 'Continue with Example SSO',
++      });
++
++      await user.click(button);
++      await waitFor(() => expect(hardNavigateSpy).toHaveBeenCalledTimes(1));
++      const first = sessionStorage.getItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY);
++      await user.click(button);
++      await waitFor(() => expect(hardNavigateSpy).toHaveBeenCalledTimes(2));
++
++      expect(
++        sessionStorage.getItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY)
++      ).not.toBe(first);
++    });
++
++    it('leaves no code_verifier or nonce behind when another provider starts', async () => {
++      const user = userEvent.setup();
++      sessionStorage.setItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY, 'left-over');
++      sessionStorage.setItem(THIRD_PARTY_AUTH_NONCE_KEY, 'left-over');
++      renderWith({ config: { oidcAuthConfig: oidc } });
++
++      await user.click(await screen.findByLabelText('Continue with Google'));
++
++      await waitFor(() => expect(hardNavigateSpy).toHaveBeenCalled());
++      expect(
++        sessionStorage.getItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY)
++      ).toBeNull();
++      expect(sessionStorage.getItem(THIRD_PARTY_AUTH_NONCE_KEY)).toBeNull();
++    });
++
++    describe('without crypto.subtle (not a secure context)', () => {
++      const subtle = globalThis.crypto.subtle;
++
++      beforeEach(() => {
++        Object.defineProperty(globalThis.crypto, 'subtle', {
++          value: undefined,
++          configurable: true,
++        });
++      });
++
++      afterEach(() => {
++        Object.defineProperty(globalThis.crypto, 'subtle', {
++          value: subtle,
++          configurable: true,
++        });
++      });
++
++      it('disables the button and says why', async () => {
++        renderWith({ config: { oidcAuthConfig: oidc } });
++
++        const button = await screen.findByRole('button', {
++          name: 'Continue with Example SSO',
++        });
++        expect(button).toBeDisabled();
++        expect(button).toHaveAccessibleDescription(
++          'This sign-in option needs a secure (HTTPS) connection to this site.'
++        );
++      });
++
++      it('does not start a flow when the button is clicked', async () => {
++        const user = userEvent.setup();
++        renderWith({ config: { oidcAuthConfig: oidc } });
++
++        await user.click(
++          await screen.findByRole('button', {
++            name: 'Continue with Example SSO',
++          })
++        );
++
++        expect(hardNavigateSpy).not.toHaveBeenCalled();
++        expect(
++          sessionStorage.getItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY)
++        ).toBeNull();
++        expect(sessionStorage.getItem(THIRD_PARTY_AUTH_NONCE_KEY)).toBeNull();
++      });
++
++      it('leaves the Google and Apple buttons alone', async () => {
++        renderWith({ config: { oidcAuthConfig: oidc } });
++
++        expect(
++          await screen.findByLabelText('Continue with Google')
++        ).toBeEnabled();
++        expect(screen.getByLabelText('Continue with Apple')).toBeEnabled();
++        expect(
++          screen.getAllByText(
++            'This sign-in option needs a secure (HTTPS) connection to this site.'
++          )
++        ).toHaveLength(1);
++      });
++    });
++
++    it('is the only button when Google and Apple are disabled', async () => {
++      const { googleAuthConfig, appleAuthConfig } = getDefault();
++      renderWith({
++        config: {
++          googleAuthConfig: { ...googleAuthConfig, enabled: false },
++          appleAuthConfig: { ...appleAuthConfig, enabled: false },
++          oidcAuthConfig: oidc,
++        },
++      });
++
++      await screen.findByRole('button', { name: 'Continue with Example SSO' });
++      expect(screen.getAllByRole('button')).toHaveLength(1);
++    });
++  });
++
+   describe('emits metrics', () => {
+     it('emits glean metrics startGoogleAuthFromIndex', async () => {
+       renderWith({
+diff --git a/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx b/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx
+index bfa5dad171..51c419637f 100644
+--- a/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx
++++ b/packages/fxa-settings/src/components/ThirdPartyAuth/index.tsx
+@@ -4,6 +4,7 @@
+ 
+ import { useCallback } from 'react';
+ import { FtlMsg, hardNavigate } from 'fxa-react/lib/utils';
++import { uint8ToBase64Url } from 'fxa-auth-client/lib/utils';
+ import { useLocalization } from '@fluent/react';
+ 
+ import { ReactComponent as GoogleLogo } from './google-logo-viewbox.svg';
+@@ -11,6 +12,11 @@ import { ReactComponent as AppleLogoBoxBlack } from './apple-logo-cropped-black.
+ import { ReactComponent as AppleLogoBoxWhite } from './apple-logo-cropped-white.svg';
+ 
+ import { useConfig } from '../../models';
++import {
++  THIRD_PARTY_AUTH_CODE_VERIFIER_KEY,
++  THIRD_PARTY_AUTH_NONCE_KEY,
++} from '../../models/integrations/third-party-auth-callback-integration';
++import { Config } from '../../lib/config';
+ import { useMetrics } from '../../lib/metrics';
+ import GleanMetrics from '../../lib/glean';
+ import { QueryParams } from '../..';
+@@ -19,25 +25,43 @@ import BoxButton from '../BoxButton';
+ export type ThirdPartyAuthProps = {
+   onContinueWithGoogle?: () => void;
+   onContinueWithApple?: () => void;
++  onContinueWithOidc?: () => void;
+   viewName?: string;
+   flowQueryParams?: QueryParams;
+   disabled?: boolean;
+ };
+ 
++/**
++ * Whether the deployment's own OpenID Connect provider has a button: it is
++ * enabled and has a client id and an authorization endpoint.
++ */
++export function isOidcAuthConfigured(
++  oidcAuthConfig: Config['oidcAuthConfig'] | undefined
++) {
++  return (
++    !!oidcAuthConfig?.enabled &&
++    !!oidcAuthConfig.clientId &&
++    !!oidcAuthConfig.authorizationEndpoint
++  );
++}
++
+ /**
+  * ThirdPartyAuth component
+  * A React component that renders Google and Apple third-party authentication buttons.
+  * It handles user sign-in with the respective provider when the buttons are clicked.
+  * A provider's button is only rendered when its `enabled` config is on.
++ * The `oidc` provider is a deployment's own OpenID Connect provider, with its
++ * configured name and logo.
+  */
+ const ThirdPartyAuth = ({
+   onContinueWithGoogle,
+   onContinueWithApple,
++  onContinueWithOidc,
+   viewName = 'unknown',
+   flowQueryParams,
+   disabled = false,
+ }: ThirdPartyAuthProps) => {
+-  const { googleAuthConfig, appleAuthConfig } = useConfig();
++  const { googleAuthConfig, appleAuthConfig, oidcAuthConfig } = useConfig();
+ 
+   return (
+     <div className="flex flex-col gap-2.5">
+@@ -74,12 +98,28 @@ const ThirdPartyAuth = ({
+           }}
+         />
+       )}
++      {isOidcAuthConfigured(oidcAuthConfig) && (
++        <ThirdPartySignInButton
++          {...{
++            party: 'oidc',
++            ...oidcAuthConfig,
++            responseType: 'code',
++            usePkce: true,
++            viewName,
++            flowQueryParams,
++            disabled,
++            onSubmit: onContinueWithOidc,
++          }}
++        />
++      )}
+     </div>
+   );
+ };
+ 
+ const ThirdPartySignInButton = ({
+   party,
++  name,
++  logoUrl,
+   authorizationEndpoint,
+   clientId,
+   scope,
+@@ -88,20 +128,24 @@ const ThirdPartySignInButton = ({
+   prompt,
+   responseType,
+   responseMode,
++  usePkce = false,
+   onSubmit,
+   viewName,
+   flowQueryParams,
+   disabled = false,
+ }: {
+-  party: 'google' | 'apple';
++  party: 'google' | 'apple' | 'oidc';
++  name?: string;
++  logoUrl?: string;
+   authorizationEndpoint: string;
+   clientId: string;
+   scope: string;
+   redirectUri: string;
+-  accessType: string;
+-  prompt: string;
++  accessType?: string;
++  prompt?: string;
+   responseType: string;
+   responseMode?: string;
++  usePkce?: boolean;
+   onSubmit?: () => void;
+   viewName?: string;
+   flowQueryParams?: QueryParams;
+@@ -109,6 +153,12 @@ const ThirdPartySignInButton = ({
+ }) => {
+   const { logViewEventOnce } = useMetrics();
+   const { l10n } = useLocalization();
++  // A provider without a name gets a generic label
++  const providerName = name?.trim();
++  // PKCE needs crypto.subtle, which browsers only offer in a secure context
++  // (HTTPS or localhost). Without it the button can't start a flow.
++  const pkceUnavailable = usePkce && !globalThis.crypto?.subtle;
++  const pkceUnavailableId = `${party}-needs-secure-context`;
+ 
+   const getLoginAriaLabel = () => {
+     const labels = {
+@@ -122,6 +172,17 @@ const ThirdPartySignInButton = ({
+         null,
+         'Continue with Apple'
+       ),
++      oidc: providerName
++        ? l10n.getString(
++            'continue-with-oidc-button',
++            { providerName },
++            `Continue with ${providerName}`
++          )
++        : l10n.getString(
++            'continue-with-oidc-default-button',
++            null,
++            'Continue with single sign-on'
++          ),
+     };
+     return labels[party];
+   };
+@@ -159,15 +220,37 @@ const ThirdPartySignInButton = ({
+     // Wait for all Glean events to be sent before navigating away.
+     await GleanMetrics.isDone();
+ 
++    // PKCE (RFC 7636, S256) binds the code to this tab: the callback sends
++    // the verifier with the code. Only a flow with PKCE leaves one behind,
++    // with a single-use nonce in its state that ties the callback to it.
++    let pkceParams = {};
++    let nonce: string | undefined;
++    if (usePkce) {
++      nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
++        b.toString(16).padStart(2, '0')
++      ).join('');
++      sessionStorage.setItem(THIRD_PARTY_AUTH_NONCE_KEY, nonce);
++      const codeVerifier = await createCodeVerifier();
++      sessionStorage.setItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY, codeVerifier);
++      pkceParams = {
++        code_challenge: await createCodeChallenge(codeVerifier),
++        code_challenge_method: 'S256',
++      };
++    } else {
++      sessionStorage.removeItem(THIRD_PARTY_AUTH_NONCE_KEY);
++      sessionStorage.removeItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY);
++    }
++
+     const params = {
+-      state: getState(flowQueryParams),
++      state: getState(flowQueryParams, nonce),
+       client_id: clientId,
+       scope,
+       redirect_uri: redirectUri,
+-      access_type: accessType,
+-      prompt,
++      ...(accessType ? { access_type: accessType } : {}),
++      ...(prompt ? { prompt } : {}),
+       response_type: responseType,
+       ...(responseMode ? { response_mode: responseMode } : {}),
++      ...pkceParams,
+     };
+     hardNavigate(authorizationEndpoint, params, false, false, 0);
+   }, [
+@@ -182,50 +265,95 @@ const ThirdPartySignInButton = ({
+     prompt,
+     responseType,
+     responseMode,
++    usePkce,
+     authorizationEndpoint,
+     onSubmit,
+   ]);
+ 
+   const isGoogle = party === 'google';
+-  const labelFtlId = isGoogle
+-    ? 'continue-with-google-button'
+-    : 'continue-with-apple-button';
+-  const labelDefault = isGoogle
+-    ? 'Continue with Google'
+-    : 'Continue with Apple';
+-  const leadingIcon = isGoogle ? (
+-    <GoogleLogo className="w-6 h-6" />
+-  ) : (
+-    // In forced-color mode (HCM), the Apple mark opts out of the system palette
+-    // and gets an opposite-colour chip for contrast.
++  const labelFtlId =
++    party === 'oidc' && !providerName
++      ? 'continue-with-oidc-default-button'
++      : `continue-with-${party}-button`;
++  const labelDefault = {
++    google: 'Continue with Google',
++    apple: 'Continue with Apple',
++    oidc: providerName
++      ? `Continue with ${providerName}`
++      : 'Continue with single sign-on',
++  }[party];
++  const leadingIcon =
++    party === 'oidc' ? (
++      logoUrl ? (
++        <img src={logoUrl} alt="" className="w-6 h-6 object-contain" />
++      ) : undefined
++    ) : isGoogle ? (
++      <GoogleLogo className="w-6 h-6" />
++    ) : (
++      // In forced-color mode (HCM), the Apple mark opts out of the system palette
++      // and gets an opposite-colour chip for contrast.
++      <>
++        <span className="flex items-center justify-center dark:hidden forced-colors:[forced-color-adjust:none] forced-colors:rounded-full forced-colors:bg-white forced-colors:p-1.5">
++          <AppleLogoBoxBlack className="w-6 h-6" />
++        </span>
++        <span className="hidden items-center justify-center dark:flex forced-colors:[forced-color-adjust:none] forced-colors:rounded-full forced-colors:bg-black forced-colors:p-1.5">
++          <AppleLogoBoxWhite className="w-6 h-6" />
++        </span>
++      </>
++    );
++
++  return (
+     <>
+-      <span className="flex items-center justify-center dark:hidden forced-colors:[forced-color-adjust:none] forced-colors:rounded-full forced-colors:bg-white forced-colors:p-1.5">
+-        <AppleLogoBoxBlack className="w-6 h-6" />
+-      </span>
+-      <span className="hidden items-center justify-center dark:flex forced-colors:[forced-color-adjust:none] forced-colors:rounded-full forced-colors:bg-black forced-colors:p-1.5">
+-        <AppleLogoBoxWhite className="w-6 h-6" />
+-      </span>
++      <BoxButton
++        onClick={handleClick}
++        aria-label={getLoginAriaLabel()}
++        aria-describedby={pkceUnavailable ? pkceUnavailableId : undefined}
++        leadingIcon={leadingIcon}
++        disabled={disabled || pkceUnavailable}
++      >
++        <FtlMsg
++          id={labelFtlId}
++          vars={party === 'oidc' && providerName ? { providerName } : undefined}
++        >
++          {labelDefault}
++        </FtlMsg>
++      </BoxButton>
++      {pkceUnavailable && (
++        <FtlMsg id="third-party-auth-needs-secure-context">
++          <p
++            id={pkceUnavailableId}
++            className="text-sm text-grey-500 dark:text-grey-200"
++          >
++            This sign-in option needs a secure (HTTPS) connection to this site.
++          </p>
++        </FtlMsg>
++      )}
+     </>
+   );
++};
+ 
+-  return (
+-    <BoxButton
+-      onClick={handleClick}
+-      aria-label={getLoginAriaLabel()}
+-      leadingIcon={leadingIcon}
+-      disabled={disabled}
+-    >
+-      <FtlMsg id={labelFtlId}>{labelDefault}</FtlMsg>
+-    </BoxButton>
++// 32 random bytes, 43 characters (RFC 7636 4.1)
++async function createCodeVerifier() {
++  return uint8ToBase64Url(
++    new Uint8Array(crypto.getRandomValues(new Uint8Array(32)))
+   );
+-};
++}
++
++// BASE64URL(SHA256(code_verifier)) (RFC 7636 4.2)
++async function createCodeChallenge(codeVerifier: string) {
++  const digest = await crypto.subtle.digest(
++    'SHA-256',
++    new TextEncoder().encode(codeVerifier)
++  );
++  return uint8ToBase64Url(new Uint8Array(digest));
++}
+ 
+ function deleteParams(searchParams: URLSearchParams, paramsToDelete: string[]) {
+   paramsToDelete.forEach((param) => searchParams.delete(param));
+   return searchParams;
+ }
+ 
+-function getState(flowQueryParams: QueryParams | undefined) {
++function getState(flowQueryParams: QueryParams | undefined, nonce?: string) {
+   // We stash the originating location in the state oauth param
+   // because we will need it to use it to reconstruct the redirect URL for RP
+   const params = new URLSearchParams(window.location.search);
+@@ -250,6 +378,9 @@ function getState(flowQueryParams: QueryParams | undefined) {
+     'forceExperimentGroup',
+     'showReactApp',
+   ]);
++  if (nonce) {
++    filteredParams.set('tpaNonce', nonce);
++  }
+   // we won't need these params that are used for internal backbone/react navigation
+   return encodeURIComponent(
+     `${window.location.origin}${
+diff --git a/packages/fxa-settings/src/lib/config.ts b/packages/fxa-settings/src/lib/config.ts
+index 4453e3fa21..f491f05748 100644
+--- a/packages/fxa-settings/src/lib/config.ts
++++ b/packages/fxa-settings/src/lib/config.ts
+@@ -77,6 +77,15 @@ export interface Config {
+     redirectUri: string;
+     authorizationEndpoint: string;
+   };
++  oidcAuthConfig: {
++    enabled: boolean;
++    name: string;
++    logoUrl: string;
++    clientId: string;
++    redirectUri: string;
++    authorizationEndpoint: string;
++    scope: string;
++  };
+   brandMessagingMode?: string;
+   glean: {
+     enabled: boolean;
+@@ -220,6 +229,15 @@ export function getDefault() {
+       redirectUri: '',
+       authorizationEndpoint: '',
+     },
++    oidcAuthConfig: {
++      enabled: false,
++      name: '',
++      logoUrl: '',
++      clientId: '',
++      redirectUri: '',
++      authorizationEndpoint: '',
++      scope: 'openid email',
++    },
+     brandMessagingMode: 'prelaunch',
+     glean: {
+       enabled: false,
+diff --git a/packages/fxa-settings/src/lib/types.ts b/packages/fxa-settings/src/lib/types.ts
+index a2b739cff7..a8e849c6f1 100644
+--- a/packages/fxa-settings/src/lib/types.ts
++++ b/packages/fxa-settings/src/lib/types.ts
+@@ -86,6 +86,7 @@ export enum ResendStatus {
+ export enum LinkedAccountProviderIds {
+   Google = 1,
+   Apple = 2,
++  Oidc = 3,
+ }
+ export type UnlinkAccountLocationState = {
+   wantsUnlinkProviderId?: LinkedAccountProviderIds;
+diff --git a/packages/fxa-settings/src/models/Account.ts b/packages/fxa-settings/src/models/Account.ts
+index d55ce7b477..903030aa6f 100644
+--- a/packages/fxa-settings/src/models/Account.ts
++++ b/packages/fxa-settings/src/models/Account.ts
+@@ -803,7 +803,8 @@ export class Account implements AccountData {
+     code: string,
+     provider: AUTH_PROVIDER = AUTH_PROVIDER.GOOGLE,
+     service?: string,
+-    metricsContext: MetricsContext = {}
++    metricsContext: MetricsContext = {},
++    oidcOptions?: { codeVerifier?: string; iss?: string }
+   ): Promise<{
+     uid: hexstring;
+     sessionToken: hexstring;
+@@ -816,7 +817,9 @@ export class Account implements AccountData {
+         code,
+         provider,
+         service,
+-        metricsContext
++        metricsContext,
++        undefined,
++        oidcOptions
+       )
+     );
+   }
+diff --git a/packages/fxa-settings/src/models/integrations/data/data.ts b/packages/fxa-settings/src/models/integrations/data/data.ts
+index 3047acb64d..2ab633f4fd 100644
+--- a/packages/fxa-settings/src/models/integrations/data/data.ts
++++ b/packages/fxa-settings/src/models/integrations/data/data.ts
+@@ -372,4 +372,9 @@ export class ThirdPartyAuthCallbackIntegrationData extends WebIntegrationData {
+   @IsString()
+   @bind()
+   error: string | undefined;
++
++  @IsOptional()
++  @IsString()
++  @bind()
++  iss: string | undefined;
+ }
+diff --git a/packages/fxa-settings/src/models/integrations/third-party-auth-callback-integration.test.ts b/packages/fxa-settings/src/models/integrations/third-party-auth-callback-integration.test.ts
+index 8ed5ff6a3c..920d536226 100644
+--- a/packages/fxa-settings/src/models/integrations/third-party-auth-callback-integration.test.ts
++++ b/packages/fxa-settings/src/models/integrations/third-party-auth-callback-integration.test.ts
+@@ -15,7 +15,9 @@ describe('models/integrations/third-party-auth-callback-integration', function (
+     data.set('code', 'test-code');
+     data.set('provider', 'apple');
+     data.set('error', 'access_denied');
+-    const state = encodeURIComponent('https://example.com?param=value');
++    const state = encodeURIComponent(
++      'https://example.com?param=value&tpaNonce=abc123'
++    );
+     data.set('state', state);
+     model = new ThirdPartyAuthCallbackIntegration(data);
+   });
+@@ -32,11 +34,37 @@ describe('models/integrations/third-party-auth-callback-integration', function (
+     });
+   });
+ 
++  it('should return the oidc provider', () => {
++    data.set('provider', 'oidc');
++    expect(model.thirdPartyAuthParams().provider).toBe(AUTH_PROVIDER.OIDC);
++  });
++
++  it('should return the iss of the authorization response', () => {
++    data.set('iss', 'https://sso.example.org/realms/fxa');
++    expect(model.thirdPartyAuthParams().iss).toBe(
++      'https://sso.example.org/realms/fxa'
++    );
++  });
++
++  it('should default to google without a provider', () => {
++    data.set('provider', undefined);
++    expect(model.thirdPartyAuthParams().provider).toBe(AUTH_PROVIDER.GOOGLE);
++  });
++
+   it('should return FxA params from state', () => {
+     const fxaParams = model.getFxAParams();
+     expect(fxaParams).toBe('?param=value');
+   });
+ 
++  it('should return the nonce from state', () => {
++    expect(model.getStateNonce()).toBe('abc123');
++  });
++
++  it('should return no nonce when state has none', () => {
++    data.set('state', encodeURIComponent('https://example.com?param=value'));
++    expect(model.getStateNonce()).toBeUndefined();
++  });
++
+   it('should return error if exists', () => {
+     const error = model.getError();
+     expect(error).toBe('access_denied');
+diff --git a/packages/fxa-settings/src/models/integrations/third-party-auth-callback-integration.ts b/packages/fxa-settings/src/models/integrations/third-party-auth-callback-integration.ts
+index 606716399a..55a63d5d62 100644
+--- a/packages/fxa-settings/src/models/integrations/third-party-auth-callback-integration.ts
++++ b/packages/fxa-settings/src/models/integrations/third-party-auth-callback-integration.ts
+@@ -12,6 +12,11 @@ import {
+   IntegrationType,
+ } from './integration';
+ 
++// The nonce of the state and the PKCE code_verifier of an oidc provider flow
++// this tab started
++export const THIRD_PARTY_AUTH_NONCE_KEY = 'thirdPartyAuthNonce';
++export const THIRD_PARTY_AUTH_CODE_VERIFIER_KEY = 'thirdPartyAuthCodeVerifier';
++
+ export function isThirdPartyAuthCallbackIntegration(
+   integration: null | Integration
+ ): integration is ThirdPartyAuthCallbackIntegration {
+@@ -47,22 +52,34 @@ export class ThirdPartyAuthCallbackIntegration extends GenericIntegration<
+     let provider: AUTH_PROVIDER;
+     if (providerFromParams === 'apple') {
+       provider = AUTH_PROVIDER.APPLE;
++    } else if (providerFromParams === 'oidc') {
++      provider = AUTH_PROVIDER.OIDC;
+     } else {
+       provider = AUTH_PROVIDER.GOOGLE;
+     }
+ 
+-    return { code, provider };
++    // RFC 9207: the issuer that sent the code, when the provider says
++    const iss = this.data.iss;
++
++    return { code, provider, iss };
+   }
+ 
+   getFxAParams() {
+-    const state = this.data.state;
+-    if (state) {
+-      const decodedState = decodeURIComponent(state);
+-      const url = new URL(decodedState);
+-      return url.search;
++    const url = this.getStateUrl();
++    if (!url) {
++      return '';
+     }
++    url.searchParams.delete('tpaNonce');
++    return url.search;
++  }
+ 
+-    return '';
++  getStateNonce() {
++    return this.getStateUrl()?.searchParams.get('tpaNonce') ?? undefined;
++  }
++
++  private getStateUrl() {
++    const state = this.data.state;
++    return state ? new URL(decodeURIComponent(state)) : undefined;
+   }
+ 
+   getError() {
+diff --git a/packages/fxa-settings/src/pages/Index/index.tsx b/packages/fxa-settings/src/pages/Index/index.tsx
+index 8b02cc06ef..f408cba452 100644
+--- a/packages/fxa-settings/src/pages/Index/index.tsx
++++ b/packages/fxa-settings/src/pages/Index/index.tsx
+@@ -287,6 +287,7 @@ export const Index = ({
+         }
+         onContinueWithGoogle={clearErrors}
+         onContinueWithApple={clearErrors}
++        onContinueWithOidc={clearErrors}
+         disabled={authInProgress}
+         viewName="index"
+         flowQueryParams={flowQueryParams}
+diff --git a/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.test.tsx b/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.test.tsx
+index 468e51fd19..0b1af0b7a1 100644
+--- a/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.test.tsx
++++ b/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.test.tsx
+@@ -23,6 +23,10 @@ import { mockUseFxAStatus } from '../../../lib/hooks/useFxAStatus/mocks';
+ import { MOCK_EMAIL, MOCK_SESSION_TOKEN } from '../../mocks';
+ import { MemoryRouter } from 'react-router';
+ import { GenericData } from '../../../lib/model-data';
++import {
++  THIRD_PARTY_AUTH_CODE_VERIFIER_KEY,
++  THIRD_PARTY_AUTH_NONCE_KEY,
++} from '../../../models/integrations/third-party-auth-callback-integration';
+ 
+ jest.mock('../../../models', () => {
+   const mockAuthClient = {
+@@ -87,14 +91,20 @@ jest.mock('../../../lib/hooks/useNavigateWithQuery', () => ({
+ 
+ function mockThirdPartyAuthCallbackIntegration({
+   error,
+-}: { error?: string } = {}) {
++  provider = 'google',
++  iss,
++  nonce,
++}: { error?: string; provider?: string; iss?: string; nonce?: string } = {}) {
+   return new ModelsModule.ThirdPartyAuthCallbackIntegration(
+     new GenericData({
+       code: 'code',
+-      provider: 'google',
++      provider,
+       error,
++      iss,
+       state: encodeURIComponent(
+-        'https://accounts.firefox.com/?flowId=aaaa&flowBeginTime=1734112296000&utm_campaign=testo'
++        `https://accounts.firefox.com/?flowId=aaaa&flowBeginTime=1734112296000&utm_campaign=testo${
++          nonce ? `&tpaNonce=${nonce}` : ''
++        }`
+       ),
+     })
+   );
+@@ -192,6 +202,8 @@ describe('ThirdPartyAuthCallback component', () => {
+     );
+     mockNavigateWithQuery.mockClear();
+     mockCurrentAccount();
++    sessionStorage.removeItem(THIRD_PARTY_AUTH_NONCE_KEY);
++    sessionStorage.removeItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY);
+   });
+ 
+   afterEach(() => {
+@@ -237,7 +249,8 @@ describe('ThirdPartyAuthCallback component', () => {
+           utmCampaign: 'testo',
+           flowId: 'aaaa',
+           flowBeginTime: 1734112296000,
+-        }
++        },
++        undefined
+       );
+     });
+ 
+@@ -246,6 +259,136 @@ describe('ThirdPartyAuthCallback component', () => {
+     );
+   });
+ 
++  describe('oidc provider', () => {
++    const CODE_VERIFIER = 'v'.repeat(43);
++    const ISSUER = 'https://sso.example.org/realms/fxa';
++    const NONCE = 'abc123';
++    let mockVerifyAccountThirdParty: jest.Mock;
++    beforeEach(() => {
++      mockVerifyAccountThirdParty = jest.fn().mockResolvedValue({
++        uid: 'uid',
++        sessionToken: 'sessionToken',
++        providerUid: 'providerUid',
++        email: 'email@example.com',
++      });
++      (useAccount as jest.Mock).mockReturnValue({
++        verifyAccountThirdParty: mockVerifyAccountThirdParty,
++      });
++      // what the oidc button leaves in this tab
++      sessionStorage.setItem(THIRD_PARTY_AUTH_NONCE_KEY, NONCE);
++      sessionStorage.setItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY, CODE_VERIFIER);
++    });
++    const oidcCallback = (overrides = {}) =>
++      mockThirdPartyAuthCallbackIntegration({
++        provider: 'oidc',
++        nonce: NONCE,
++        ...overrides,
++      });
++
++    it('redeems the code with the PKCE code_verifier and the iss, and spends both', async () => {
++      renderWith({ integration: oidcCallback({ iss: ISSUER }) });
++
++      await waitFor(() => {
++        expect(mockVerifyAccountThirdParty).toHaveBeenCalledWith(
++          'code',
++          'oidc',
++          undefined,
++          expect.any(Object),
++          { codeVerifier: CODE_VERIFIER, iss: ISSUER }
++        );
++      });
++      expect(sessionStorage.getItem(THIRD_PARTY_AUTH_NONCE_KEY)).toBeNull();
++      expect(
++        sessionStorage.getItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY)
++      ).toBeNull();
++    });
++
++    it('does not pass the nonce on in the relayed parameters', async () => {
++      renderWith({ integration: oidcCallback() });
++
++      await waitFor(() => {
++        expect(mockVerifyAccountThirdParty).toHaveBeenCalled();
++      });
++      expect(hardNavigateSpy).toHaveBeenCalledWith(
++        '/post_verify/third_party_auth/callback?flowId=aaaa&flowBeginTime=1734112296000&utm_campaign=testo'
++      );
++    });
++
++    it('does not redeem the code without a code_verifier', async () => {
++      sessionStorage.removeItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY);
++      renderWith({ integration: oidcCallback() });
++
++      await waitFor(() => {
++        expect(mockNavigateWithQuery).toHaveBeenCalledWith('/');
++      });
++      expect(mockVerifyAccountThirdParty).not.toHaveBeenCalled();
++    });
++
++    it.each([
++      ['no nonce is stored', null, NONCE],
++      ['the stored nonce does not match', 'other', NONCE],
++      ['the state has no nonce', NONCE, undefined],
++    ])(
++      'does not redeem the code when %s, and spends both',
++      async (_case, stored, inState) => {
++        if (stored) {
++          sessionStorage.setItem(THIRD_PARTY_AUTH_NONCE_KEY, stored);
++        } else {
++          sessionStorage.removeItem(THIRD_PARTY_AUTH_NONCE_KEY);
++        }
++        renderWith({ integration: oidcCallback({ nonce: inState }) });
++
++        await waitFor(() => {
++          expect(mockNavigateWithQuery).toHaveBeenCalledWith('/');
++        });
++        expect(mockVerifyAccountThirdParty).not.toHaveBeenCalled();
++        expect(sessionStorage.getItem(THIRD_PARTY_AUTH_NONCE_KEY)).toBeNull();
++        expect(
++          sessionStorage.getItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY)
++        ).toBeNull();
++      }
++    );
++
++    it('does not redeem a second callback of the same flow', async () => {
++      const { unmount } = renderWith({ integration: oidcCallback() });
++      await waitFor(() => {
++        expect(mockVerifyAccountThirdParty).toHaveBeenCalledTimes(1);
++      });
++      unmount();
++
++      renderWith({ integration: oidcCallback() });
++
++      await waitFor(() => {
++        expect(mockNavigateWithQuery).toHaveBeenCalledWith('/');
++      });
++      expect(mockVerifyAccountThirdParty).toHaveBeenCalledTimes(1);
++    });
++
++    it('does not redeem a callback for another provider when the oidc flow was started', async () => {
++      renderWith();
++
++      await waitFor(() => {
++        expect(mockNavigateWithQuery).toHaveBeenCalledWith('/');
++      });
++      expect(mockVerifyAccountThirdParty).not.toHaveBeenCalled();
++      expect(
++        sessionStorage.getItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY)
++      ).toBeNull();
++    });
++
++    it('spends the code_verifier and the nonce when the provider returns an error', async () => {
++      renderWith({ integration: oidcCallback({ error: 'access_denied' }) });
++
++      await waitFor(() => {
++        expect(hardNavigateSpy).toHaveBeenCalled();
++      });
++      expect(sessionStorage.getItem(THIRD_PARTY_AUTH_NONCE_KEY)).toBeNull();
++      expect(
++        sessionStorage.getItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY)
++      ).toBeNull();
++    });
++  });
++
+   it('redirects to signin on third party auth error', async () => {
+     const mockAccount = {};
+     (useAccount as jest.Mock).mockReturnValue(mockAccount);
+diff --git a/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.tsx b/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.tsx
+index 8e0f5eb464..0e13475bcd 100644
+--- a/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.tsx
++++ b/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.tsx
+@@ -27,7 +27,12 @@ import {
+ } from '../../../lib/storage-utils';
+ import { QueryParams } from '../../..';
+ import { queryParamsToMetricsContext } from '../../../lib/metrics';
+-import { isThirdPartyAuthCallbackIntegration } from '../../../models/integrations/third-party-auth-callback-integration';
++import {
++  isThirdPartyAuthCallbackIntegration,
++  THIRD_PARTY_AUTH_CODE_VERIFIER_KEY,
++  THIRD_PARTY_AUTH_NONCE_KEY,
++} from '../../../models/integrations/third-party-auth-callback-integration';
++import { AUTH_PROVIDER } from 'fxa-auth-client/browser';
+ import VerificationMethods from '../../../constants/verification-methods';
+ import VerificationReasons from '../../../constants/verification-reasons';
+ import { currentAccount } from '../../../lib/cache';
+@@ -167,13 +172,34 @@ const ThirdPartyAuthCallback = ({
+       return;
+     }
+ 
+-    const { code: thirdPartyOAuthCode, provider } =
+-      integration.thirdPartyAuthParams();
++    const {
++      code: thirdPartyOAuthCode,
++      provider,
++      iss,
++    } = integration.thirdPartyAuthParams();
++
++    // The oidc provider's flow left its PKCE code_verifier and the nonce of
++    // its state, and only that flow does, so a callback for another provider
++    // doesn't match it. Redeem only a code from a flow this tab started.
++    const nonce = sessionStorage.getItem(THIRD_PARTY_AUTH_NONCE_KEY);
++    sessionStorage.removeItem(THIRD_PARTY_AUTH_NONCE_KEY);
++    const codeVerifier =
++      sessionStorage.getItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY) ?? undefined;
++    sessionStorage.removeItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY);
+ 
+     if (!thirdPartyOAuthCode) {
+       return;
+     }
+ 
++    const isOidc = provider === AUTH_PROVIDER.OIDC;
++    if (
++      isOidc !== !!codeVerifier ||
++      (isOidc && (!nonce || nonce !== integration.getStateNonce()))
++    ) {
++      navigateWithQuery('/');
++      return;
++    }
++
+     try {
+       const fxaParams = integration.getFxAParams();
+ 
+@@ -198,7 +224,8 @@ const ThirdPartyAuthCallback = ({
+             // If we don't do this, we will lose metrics.
+             flowId,
+             flowBeginTime,
+-          })
++          }),
++          provider === AUTH_PROVIDER.OIDC ? { codeVerifier, iss } : undefined
+         );
+ 
+       const totpRequired =
+@@ -255,6 +282,8 @@ const ThirdPartyAuthCallback = ({
+       isVerifyThirdPartyAuth.current = true;
+ 
+       if (integration.getError()) {
++        sessionStorage.removeItem(THIRD_PARTY_AUTH_NONCE_KEY);
++        sessionStorage.removeItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY);
+         const fxaParams = integration.getFxAParams();
+         return hardNavigate(`/${fxaParams.toString()}`);
+       }
+diff --git a/packages/fxa-settings/src/pages/Signin/index.tsx b/packages/fxa-settings/src/pages/Signin/index.tsx
+index 57c993abde..86c9d1b977 100644
+--- a/packages/fxa-settings/src/pages/Signin/index.tsx
++++ b/packages/fxa-settings/src/pages/Signin/index.tsx
+@@ -480,6 +480,7 @@ const Signin = ({
+         }
+         onContinueWithGoogle={clearErrors}
+         onContinueWithApple={clearErrors}
++        onContinueWithOidc={clearErrors}
+         disabled={alternativesLocked}
+         {...{ viewName, flowQueryParams }}
+       />

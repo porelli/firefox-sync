@@ -95,6 +95,13 @@ Environment="ACCOUNT_EVENTS_ENABLED=%FXA_ACCOUNT_EVENTS%"
 Environment="IP_PROFILING_RECENCY=0"
 # FXA_LOG_LEVEL of .env, else INFO (as compose)
 Environment="LOG_LEVEL=%FXA_LOG_LEVEL%"
+# sign-in with your own OpenID Connect provider (FXA_SSO_OIDC_*, off by default), see compose/fxa.yml
+Environment="OIDC_AUTH_ENABLED=%FXA_SSO_OIDC_ENABLED%"
+Environment="OIDC_AUTH_NAME=%FXA_SSO_OIDC_NAME%"
+Environment="OIDC_AUTH_ISSUER=%FXA_SSO_OIDC_ISSUER%"
+Environment="OIDC_AUTH_CLIENT_ID=%FXA_SSO_OIDC_CLIENT_ID%"
+Environment="OIDC_AUTH_CLIENT_SECRET=%FXA_SSO_OIDC_CLIENT_SECRET%"
+Environment="OIDC_AUTH_REDIRECT_URI=%FXA_CONTENT_URL%/post_verify/third_party_auth/callback?provider=oidc"
 Volume=firefox-sync-fxa-keys.volume:/fxa-keys
 Volume=%SCRIPT_DIR%/config/fxa:/fxa-config:ro,z
 PublishPort=%FXA_AUTH_EXPORT_PORT%:9000

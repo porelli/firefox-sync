@@ -158,17 +158,56 @@ The page itself (the allowlist, removing entries): [Sign-ups](admin/accounts.md#
 
 ## Third-party sign-in
 
-Mozilla's accounts let people sign in with another provider: "Continue with Google" and "Continue with Apple". Self-hosted, those two can't work: the stack has no settings for a Google or Apple client of your own, and the accounts pages send people to Mozilla's, which don't accept a self-hosted server. Signing in with your own OpenID Connect provider (Keycloak, for example) isn't available yet: it needs a change to the accounts service.
+Mozilla's accounts let people sign in with another provider: "Continue with Google" and "Continue with Apple". Self-hosted, those two can't work: the stack has no settings for a Google or Apple client of your own, and the accounts pages send people to Mozilla's, which don't accept a self-hosted server. What you can add is [your own OpenID Connect provider](#your-own-openid-connect-provider) (Keycloak, Authentik and the like), off by default.
 
 ### The buttons
 
 The stack sets `GOOGLE_AUTH_ENABLED=false` and `APPLE_AUTH_ENABLED=false` for the accounts pages (compose, the Quadlets and the chart), with no setting to change them: with nothing to make them work, there is nothing to turn on. Our accounts images carry the upstream fix that makes the pages follow them, [mozilla/fxa#22130](https://github.com/mozilla/fxa/pull/22130) (see [Upstream patches](reference/images.md#upstream-patches)), so the buttons are gone, with the "or" above them. Mozilla's own images up to v1.350.0 at least show both buttons whatever the settings (the pages read both as text, so `false` counts as on), and they can't work.
 
+### Your own OpenID Connect provider
+
+With it on, the accounts pages show a "Continue with" button with your provider's name, under the email form. People sign in at your provider, and the accounts service signs them in to the Mozilla account with the same email, or creates it. Our accounts images carry this as an upstream patch, [mozilla/fxa#22141](https://github.com/mozilla/fxa/pull/22141) (see [Upstream patches](reference/images.md#upstream-patches)). Mozilla's own images up to v1.350.0 at least don't have it and ignore these settings.
+
+!!! warning "Accounts are linked by the email your provider says is verified"
+    A sign-in with the provider goes to the Mozilla account with the same email, as long as the provider says that email is verified. The accounts service doesn't ask for the account's password. So anyone who can get an address marked verified at your provider, without owning it, can sign in to the Mozilla account with that address: its settings, its devices and the sites that sign in with it. Whoever manages users at your provider can always do that: turn this on only if you trust them that far.
+
+    Before you turn it on, make sure the provider marks an email verified only when the user really owns it:
+
+    - Users can't set or change their email without proving they own it. In Keycloak: turn on Verify email (Realm settings > Login), and don't let users edit their email unverified: untick User under "Who can edit" of the `email` attribute (Realm settings > User profile), or, where users register themselves, use the Update email required action, which changes the address only once the new one is verified.
+    - No other source has its emails taken as verified. In Keycloak: leave Trust Email off on identity providers you don't control (with sync mode `force` it applies at every login) and on LDAP or Active Directory user federation, add no mapper (on a federation, an identity provider or the accounts' client) that sets the email as verified, and don't use "Automatically set existing user" in the first broker login flow.
+    - The provider's subject (`sub`) of a user never changes and is never given to someone else: don't configure one made from the email or the user name. A login is linked to its `sub`, which keeps signing in to that account.
+
+    `FXA_SSO_LINK_EXISTING=refuse`, the default, limits the damage: a login is never linked to an account that has a password, see [Linking a login to an existing account](#linking-a-login-to-an-existing-account). The owner gets a "New account linked" email for every new link (if the accounts' email works). To undo one, unlink it in the account settings (Linked Accounts, Unlink) or delete its row as [Links to an account with a password](#links-to-an-account-with-a-password) shows, then sign out the sessions it made (Connected services in the account settings, or a password change): unlinking doesn't end them.
+
+To turn it on:
+
+1. At your provider, make a client for the accounts (in Keycloak, an OpenID Connect client with Client authentication on and the Standard flow), with the redirect URI `<FXA_CONTENT_URL>/post_verify/third_party_auth/callback?provider=oidc`, for example `https://accounts.example.com/post_verify/third_party_auth/callback?provider=oidc`, the query included. Make it require PKCE with S256 (in Keycloak, the client's Advanced tab, "Proof Key for Code Exchange Code Challenge Method": S256): the sign-in sends one, and only a provider that checks it binds the code to the browser that asked for it. Its id_tokens need the `email` and `email_verified` claims; the scopes asked for are `openid email`. A `name` claim, if there is one, becomes the account's display name.
+2. Set, in `.env` (Helm: under `fxa.sso.oidc`):
+
+    | `.env` | Helm | What |
+    |---|---|---|
+    | `FXA_SSO_OIDC_ENABLED=true` | `enabled: true` | on |
+    | `FXA_SSO_OIDC_NAME` | `name` | the name on the button, for example `Example SSO` (empty: "single sign-on") |
+    | `FXA_SSO_OIDC_ISSUER` | `issuer` | the issuer, exactly as in its id_tokens, for example `https://sso.example.com/realms/example` |
+    | `FXA_SSO_OIDC_AUTHORIZATION_ENDPOINT` | `authorizationEndpoint` | the `authorization_endpoint` of `<issuer>/.well-known/openid-configuration`, for example `https://sso.example.com/realms/example/protocol/openid-connect/auth` |
+    | `FXA_SSO_OIDC_CLIENT_ID` | `clientId` | the client's id |
+    | `FXA_SSO_OIDC_CLIENT_SECRET` | `clientSecret` (into the Secret) | its secret; empty for a public client |
+
+3. Apply it: `docker compose up -d`. With Quadlets, render the units again ([Change a setting](install/podman.md#change-a-setting)) and restart `firefox-sync-fxa-auth.service` and `firefox-sync-fxa-content.service`. With Helm, `helm upgrade`.
+
+What it needs:
+
+- The issuer and the authorization endpoint on HTTPS. `fxa-auth` fetches the issuer's discovery document, then its token endpoint and keys, so it must reach them, with a certificate it trusts (Helm: your own CA with `fxa.extraCaCerts`). The browser goes to the authorization endpoint. Plain HTTP works only on a loopback address.
+- The same email at the provider as the account's, for people who already have an account. With `FXA_SSO_LINK_EXISTING=refuse`, an account that has a password can't be linked: its owner keeps signing in with the password, see [Linking a login to an existing account](#linking-a-login-to-an-existing-account).
+- [Who can sign up](#who-can-sign-up) applies: a first sign-in with the provider creates an account only if the sign-up policy lets that email in.
+
+`fxa-auth` logs `linked_account.oidc_links_by_email` at every start while the provider is on, as a reminder of the warning above. It refuses to start without an issuer or a client id, and it and `fxa-content` refuse a URL that isn't HTTPS. A failed sign-in goes back to "Enter your email"; `fxa-auth`'s log says why, under `linked_account.code_exchange_error`. If no button shows, check the client id and the authorization endpoint: the pages need both.
+
 ### Linking a login to an existing account
 
 When someone signs in with a provider and their email already has an account, the accounts service links that login to the account by the email alone. It doesn't ask for the account's password, and sends a "New account linked" email afterwards. From then on that login signs in to the account. With two-step authentication on, the session still asks for the code before it can be used. Without it, the session can use the account's settings, its devices and the sites that sign in with it (the admin UI too, if that email is an admin), but not its Sync data, which is encrypted with a key that comes from the password.
 
-The stack can't be reached this way today: its only providers are Google and Apple, which can't work self-hosted. This is hardening for when you can add a provider of your own. So by default the accounts database refuses that link, whichever provider it comes from:
+This is how a sign-in with [your own OpenID Connect provider](#your-own-openid-connect-provider) reaches an existing account (Google and Apple can't work self-hosted). So by default the accounts database refuses that link, whichever provider it comes from:
 
 | `FXA_SSO_LINK_EXISTING` | Helm | A login linked to an account that has a password |
 |---|---|---|
@@ -195,7 +234,7 @@ SELECT HEX(l.uid) AS uid, a.email, l.providerId, l.id AS login, FROM_UNIXTIME(l.
   WHERE a.verifierSetAt > 0;
 ```
 
-`providerId` is the provider: 1 Google, 2 Apple. The owner can remove one in the account settings (Linked Accounts, Unlink). Or delete the row, with the uid and the provider of the query:
+`providerId` is the provider: 1 Google, 2 Apple, 3 your OpenID Connect provider. The owner can remove one in the account settings (Linked Accounts, Unlink). Or delete the row, with the uid and the provider of the query:
 
 ```sql
 DELETE FROM fxa.linkedAccounts WHERE uid = UNHEX('<uid>') AND providerId = <providerId>;

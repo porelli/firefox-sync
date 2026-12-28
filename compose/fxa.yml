@@ -259,6 +259,15 @@ services:
       # same IP address: never here, a password alone does not sign in (docs/accounts.md#security-history)
       IP_PROFILING_RECENCY: 0
       LOG_LEVEL: ${FXA_LOG_LEVEL:-INFO}
+      # sign-in with your own OpenID Connect provider (FXA_SSO_OIDC_*, off by default): our
+      # accounts images carry mozilla/fxa#22141 (upstream-patches.yml); the endpoints come from
+      # the issuer's discovery document (docs/accounts.md#your-own-openid-connect-provider)
+      OIDC_AUTH_ENABLED: ${FXA_SSO_OIDC_ENABLED:-false}
+      OIDC_AUTH_NAME: ${FXA_SSO_OIDC_NAME:-}
+      OIDC_AUTH_ISSUER: ${FXA_SSO_OIDC_ISSUER:-}
+      OIDC_AUTH_CLIENT_ID: ${FXA_SSO_OIDC_CLIENT_ID:-}
+      OIDC_AUTH_CLIENT_SECRET: ${FXA_SSO_OIDC_CLIENT_SECRET:-}
+      OIDC_AUTH_REDIRECT_URI: ${FXA_CONTENT_URL}/post_verify/third_party_auth/callback?provider=oidc
     volumes:
       - fxa-keys:/fxa-keys
       - ../config/fxa:/fxa-config:ro
@@ -316,6 +325,12 @@ services:
       # this says (docs/accounts.md#the-buttons)
       GOOGLE_AUTH_ENABLED: "false"
       APPLE_AUTH_ENABLED: "false"
+      # the button of your own OpenID Connect provider, as fxa-auth's (off by default)
+      OIDC_AUTH_ENABLED: ${FXA_SSO_OIDC_ENABLED:-false}
+      OIDC_AUTH_NAME: ${FXA_SSO_OIDC_NAME:-}
+      OIDC_AUTH_CLIENT_ID: ${FXA_SSO_OIDC_CLIENT_ID:-}
+      OIDC_AUTH_AUTHORIZATION_ENDPOINT: ${FXA_SSO_OIDC_AUTHORIZATION_ENDPOINT:-}
+      OIDC_AUTH_REDIRECT_URI: ${FXA_CONTENT_URL}/post_verify/third_party_auth/callback?provider=oidc
     volumes:
       - ../config/fxa:/fxa-config:ro
     depends_on:

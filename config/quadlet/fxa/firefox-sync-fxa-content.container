@@ -37,6 +37,12 @@ Environment="GLEAN_SERVER_ENDPOINT=%FXA_CONTENT_URL%"
 # no "Continue with Google" or "Apple" (no client of its own at Google or Apple): see compose/fxa.yml
 Environment="GOOGLE_AUTH_ENABLED=false"
 Environment="APPLE_AUTH_ENABLED=false"
+# the button of your own OpenID Connect provider (FXA_SSO_OIDC_*, off by default): see compose/fxa.yml
+Environment="OIDC_AUTH_ENABLED=%FXA_SSO_OIDC_ENABLED%"
+Environment="OIDC_AUTH_NAME=%FXA_SSO_OIDC_NAME%"
+Environment="OIDC_AUTH_CLIENT_ID=%FXA_SSO_OIDC_CLIENT_ID%"
+Environment="OIDC_AUTH_AUTHORIZATION_ENDPOINT=%FXA_SSO_OIDC_AUTHORIZATION_ENDPOINT%"
+Environment="OIDC_AUTH_REDIRECT_URI=%FXA_CONTENT_URL%/post_verify/third_party_auth/callback?provider=oidc"
 Volume=%SCRIPT_DIR%/config/fxa:/fxa-config:ro,z
 PublishPort=%FXA_CONTENT_EXPORT_PORT%:3030
 HealthCmd=["node", "-e", "fetch('http://localhost:3030/__heartbeat__').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]

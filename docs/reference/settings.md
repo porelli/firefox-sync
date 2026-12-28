@@ -205,6 +205,12 @@ The self-hosted Mozilla accounts, with `compose/fxa.yml` in `COMPOSE_FILE`: [Sel
 | `FXA_SIGNUPS` | `fxa.signups` | `open` | who can create an account: `open`, `allowlist` or `closed`: [Who can sign up](../accounts.md#who-can-sign-up) | |
 | `FXA_SIGNUP_ALLOWLIST` | `fxa.signupAllowlist` (a list, or one string) | empty | with `allowlist`, the emails and `@domains` allowed, comma-separated | |
 | `FXA_MAX_ACCOUNTS` | `fxa.maxAccounts` | `initial:unlimited` | the most accounts that can be created: [Limits](../limits.md#fxa_max_accounts) | |
+| `FXA_SSO_OIDC_ENABLED` | `fxa.sso.oidc.enabled` | `false` | `true`: "Continue with `FXA_SSO_OIDC_NAME`" on the accounts pages, sign-in with your own OpenID Connect provider. Accounts are linked by the email it says is verified: [Your own OpenID Connect provider](../accounts.md#your-own-openid-connect-provider) | |
+| `FXA_SSO_OIDC_NAME` | `fxa.sso.oidc.name` | empty: "single sign-on" | the provider's name on the button, in the linked accounts settings and in the "new account linked" email. Plain text, without `< > & "` | |
+| `FXA_SSO_OIDC_ISSUER` | `fxa.sso.oidc.issuer` | empty | its issuer, exactly as in its id_tokens, `https://` (for example `https://sso.example.com/realms/example`): the token endpoint and its keys come from its discovery document | |
+| `FXA_SSO_OIDC_AUTHORIZATION_ENDPOINT` | `fxa.sso.oidc.authorizationEndpoint` | empty | the `authorization_endpoint` of its discovery document, where the button sends the browser | |
+| `FXA_SSO_OIDC_CLIENT_ID` | `fxa.sso.oidc.clientId` | empty | the client id of the accounts at the provider | |
+| `FXA_SSO_OIDC_CLIENT_SECRET` | `fxa.sso.oidc.clientSecret` (Secret: `FXA_SSO_OIDC_CLIENT_SECRET`) | empty: a public client | its client secret | |
 | `FXA_SSO_LINK_EXISTING` | `fxa.sso.linkExisting` | `refuse` | `refuse`: the accounts database refuses to link a third-party login to an account that has a password; `allow`: linked by the email alone: [Third-party sign-in](../accounts.md#linking-a-login-to-an-existing-account) | |
 | `FXA_CLIENT_ADDRESS_DEPTH` | `fxa.clientAddressDepth` | `2` | the reverse proxies in front of the accounts API, plus 1: where the rate limits find the client IP address ([Client IP address](../reverse-proxy.md#client-ip-address)) | |
 | `FXA_ACCESS_TOKEN_LIFETIME` | `fxa.accessTokenLifetime` | `"60 minutes"` | the lifetime of Firefox's access tokens (Mozilla's default: `"365 minutes"`) | |

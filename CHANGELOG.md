@@ -8,6 +8,8 @@ What changed for those who run firefox-sync. A release gets the entries of Unrel
 
 ### Added
 
+- Self-hosted accounts: sign-in with your own OpenID Connect provider (Keycloak, Authentik and the like), a "Continue with" button with its name on the accounts pages. Off by default: turn it on with `FXA_SSO_OIDC_ENABLED=true` and the provider's `FXA_SSO_OIDC_*` settings (Helm: `fxa.sso.oidc`), and register `<FXA_CONTENT_URL>/post_verify/third_party_auth/callback?provider=oidc` at the provider. Accounts are linked by the email the provider says is verified, so read the warning first: the provider must mark an email verified only when the user owns it. Our accounts images carry the upstream patch [mozilla/fxa#22141](https://github.com/mozilla/fxa/pull/22141); Mozilla's own images don't have it. See [Your own OpenID Connect provider](docs/accounts.md#your-own-openid-connect-provider).
+
 ### Changed
 
 ### Fixed

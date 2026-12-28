@@ -302,6 +302,32 @@ class Decisions(unittest.TestCase):
         self.assertEqual(two["label"], "up/stream#7@eeeeeee..aaaaaaa")
         self.assertNotEqual(one["key"], two["key"])
 
+    def test_stacked_pull_request(self):
+        # pull request 8 is on top of 7's branch: base is 7's sha, only its own commit is
+        # applied, after 7; GitHub counts the files of both in its changed_files
+        stacked = DIFF.replace(" one\n-two\n+2\n three\n", " one\n 2\n-three\n+3\n")
+        gh = FakeGitHub({("up/stream", 7): pull(), ("up/stream", 8): pull(head=NEWER, changed_files=2)},
+                        diff={f"{BASE}...{PINNED}": DIFF, f"{PINNED}...{NEWER}": stacked})
+        top = entry(id="top", pr=8, base=PINNED, sha=NEWER)
+        with Checkout() as c:
+            r = run([entry(), top], gh, c)
+            self.assertEqual(c.read(), "one\n2\n3\n")
+        self.assertEqual(up.outputs(r)["applied"], "up/stream#7@ccccccc..aaaaaaa up/stream#8@aaaaaaa..bbbbbbb")
+        self.assertEqual([("diff", f"{BASE}...{PINNED}"), ("diff", f"{PINNED}...{NEWER}")],
+                         [call for call in gh.calls if call[0] == "diff"])
+        # alone, or on an entry of another component, its files are compared as always
+        for entries in ([top], [entry(component="syncstorage-rs"), top]):
+            with Checkout() as c:
+                with self.assertRaisesRegex(up.Fail, "1 files changed since base aaaaaaa"):
+                    run(entries, gh, c)
+        # the order of the list is the order applied: the one it is stacked on first
+        one = {i: f"- id: {i}\n  repo: up/stream\n  pr: {pr}\n  head_repo: me/stream\n  base: {b}\n  sha: {s}\n"
+                  f"  component: fxa-mono\n  why: w\n  when_released: x\n"
+               for i, pr, b, s in (("top", 8, PINNED, NEWER), ("fix", 7, BASE, PINNED))}
+        self.assertEqual([e["id"] for e in up.parse(one["fix"] + one["top"])], ["fix", "top"])
+        with self.assertRaisesRegex(ValueError, r"entry 1 \(top\): base is the sha of fix, stacked on it: list fix first"):
+            up.parse(one["top"] + one["fix"])
+
     def test_port_applied(self):
         # the release has its own file: applied instead of base...sha, named in the label
         gh = FakeGitHub({("up/stream", 7): pull()})
