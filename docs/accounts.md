@@ -187,7 +187,7 @@ To turn it on:
     | `.env` | Helm | What |
     |---|---|---|
     | `FXA_SSO_OIDC_ENABLED=true` | `enabled: true` | on |
-    | `FXA_SSO_OIDC_NAME` | `name` | the name on the button, for example `Example SSO` (empty: "single sign-on") |
+    | `FXA_SSO_OIDC_NAME` | `name` | the provider's name, for example `Example SSO`: on the button, in the linked accounts settings, in the "New account linked" email and on the "Create password to sync" page (empty: "single sign-on", and "OpenID Connect" in the email) |
     | `FXA_SSO_OIDC_ISSUER` | `issuer` | the issuer, exactly as in its id_tokens, for example `https://sso.example.com/realms/example` |
     | `FXA_SSO_OIDC_AUTHORIZATION_ENDPOINT` | `authorizationEndpoint` | the `authorization_endpoint` of `<issuer>/.well-known/openid-configuration`, for example `https://sso.example.com/realms/example/protocol/openid-connect/auth` |
     | `FXA_SSO_OIDC_CLIENT_ID` | `clientId` | the client's id |

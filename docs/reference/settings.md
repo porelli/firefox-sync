@@ -206,7 +206,7 @@ The self-hosted Mozilla accounts, with `compose/fxa.yml` in `COMPOSE_FILE`: [Sel
 | `FXA_SIGNUP_ALLOWLIST` | `fxa.signupAllowlist` (a list, or one string) | empty | with `allowlist`, the emails and `@domains` allowed, comma-separated | |
 | `FXA_MAX_ACCOUNTS` | `fxa.maxAccounts` | `initial:unlimited` | the most accounts that can be created: [Limits](../limits.md#fxa_max_accounts) | |
 | `FXA_SSO_OIDC_ENABLED` | `fxa.sso.oidc.enabled` | `false` | `true`: "Continue with `FXA_SSO_OIDC_NAME`" on the accounts pages, sign-in with your own OpenID Connect provider. Accounts are linked by the email it says is verified: [Your own OpenID Connect provider](../accounts.md#your-own-openid-connect-provider) | |
-| `FXA_SSO_OIDC_NAME` | `fxa.sso.oidc.name` | empty: "single sign-on" | the provider's name on the button, in the linked accounts settings and in the "new account linked" email. Plain text, without `< > & "` | |
+| `FXA_SSO_OIDC_NAME` | `fxa.sso.oidc.name` | empty: "single sign-on" ("OpenID Connect" in the email) | the provider's name on the button, in the linked accounts settings, in the "New account linked" email and on the "Create password to sync" page. Plain text, without `< > & "` | |
 | `FXA_SSO_OIDC_ISSUER` | `fxa.sso.oidc.issuer` | empty | its issuer, exactly as in its id_tokens, `https://` (for example `https://sso.example.com/realms/example`): the token endpoint and its keys come from its discovery document | |
 | `FXA_SSO_OIDC_AUTHORIZATION_ENDPOINT` | `fxa.sso.oidc.authorizationEndpoint` | empty | the `authorization_endpoint` of its discovery document, where the button sends the browser | |
 | `FXA_SSO_OIDC_CLIENT_ID` | `fxa.sso.oidc.clientId` | empty | the client id of the accounts at the provider | |
