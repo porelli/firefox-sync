@@ -159,7 +159,7 @@
   pr: 22141
   head_repo: porelli/fxa
   base: a4247bc5981ece3cd850d6673d9dd5bdbc735e56
-  sha: 41ba42a31b985bbbc941049676201e6c537e0c14
+  sha: b9ea46031248382e5c5dfdf1337e82610a38e02b
   component: fxa-mono
   ports: upstream-patches/fxa-generic-oidc-provider
   why: >-
