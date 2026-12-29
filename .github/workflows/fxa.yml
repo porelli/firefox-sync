@@ -747,6 +747,18 @@ jobs:
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "${GITHUB_ENV}"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "${GITHUB_ENV}"
 
+      - name: Disable the runner's AppArmor profile of MySQL
+        # the runner's own MySQL server's profile (/usr/sbin/mysqld) also confines the mysqld of
+        # the accounts' mysql image in rootless Podman's containers: no /etc/my.cnf, so its socket
+        # is not the /var/run/mysqld/mysqld.sock of the container's client, as in
+        # syncstorage-rs.yml (tests/podman.sh fails early while it is enabled)
+        run: |
+          if [[ -e /etc/apparmor.d/usr.sbin.mysqld ]]; then
+            sudo ln -sf /etc/apparmor.d/usr.sbin.mysqld /etc/apparmor.d/disable/
+            sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.mysqld || true
+          fi
+          sudo grep mysqld /sys/kernel/security/apparmor/profiles && exit 1 || echo "no mysqld profile loaded"
+
       - name: Login to GitHub Container Registry
         # docker compose sends the docker CLI credentials to the Podman socket when pulling
         env:

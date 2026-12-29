@@ -22,6 +22,17 @@ Usage: python3 -I tests/check_docs_coverage.py [--root DIR]
   lists the kinds a destination gets.
 - Setup checks: the name of every setupCheck{Name: ...} (and c.Name = "...") of admin/*.go,
   up to its " (", is in bold in docs/admin/monitoring.md#setup-checks (**Sync node**).
+- Placeholders (--only placeholders; the rest: --only coverage): no upstream pull request
+  without its number, such as "mozilla/fxa#<number>" (one not opened yet, as the commented-out
+  entries of upstream-patches.yml have it), in CHANGELOG.md or docs/: a branch with one is not
+  ready to merge until the pull request has its number. And once the fix of issue #31 has
+  its number where the docs name it (CHANGELOG.md's lines of (#31),
+  docs/accounts.md#profile-pictures,
+  docs/troubleshooting.md#a-profile-picture-goes-back-to-the-letter-avatar), each
+  numbered mozilla/fxa pull request there (mozilla/fxa#N, or a github.com/mozilla/fxa/pull/N
+  link) is pinned: an uncommented entry of upstream-patches.yml (repo
+  mozilla/fxa, pr N) or a line of config/fxa/fixed-in, and it is tests/fxa_fix.sh's
+  FXA_AVATAR_FIX_PR (else the tests expect the bug and the CHANGELOG says the images have it).
 
 Prints one line per gap, file:line: what is not in which page, and exits 1 when there is
 any. Stdlib only.
@@ -38,7 +49,14 @@ links = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(links)
 
 SETTINGS = "docs/reference/settings.md"
+# an upstream pull request without its number: mozilla/fxa#<number>, #NNNN, #TBD... (a repository
+# of mozilla's or mozilla-services', not a path's anchor: a page.md#anchor)
+PLACEHOLDER = re.compile(r"(?<![\w/.-])(?:mozilla|mozilla-services)/[\w.-]+#(?!\d)[^\s)\],;`]*")
 VALUES = "charts/firefox-sync/values.yaml"
+# where the docs name the upstream pull request of issue #31's fix (check_avatar_fix)
+AVATAR_FIX_DOCS = [("docs/accounts.md", "profile-pictures"),
+                   ("docs/troubleshooting.md", "a-profile-picture-goes-back-to-the-letter-avatar")]
+FXA_PR = re.compile(r"(?<![\w/.-])mozilla/fxa#(\d+)|github\.com/mozilla/fxa/pull/(\d+)")
 MONITORING = "docs/admin/monitoring.md"
 ALERTS = "docs/admin/alerts.md"
 
@@ -109,11 +127,11 @@ def unfenced(text):
         yield n, line
 
 
-def section(text, anchor):
+def section(text, anchor, numbered=False):
     """The lines under the heading of anchor, up to the next heading of its level or higher,
-    or None when there is no such heading."""
+    or None when there is no such heading; numbered: (line number, line)."""
     out, level, seen = None, 0, {}
-    for _, line in unfenced(text):
+    for n, line in unfenced(text):
         h = links.HEADING.match(line)
         if h:
             base = links.slug(h.group(2))
@@ -125,7 +143,7 @@ def section(text, anchor):
                 out, level = [], len(h.group(1))
                 continue
         if out is not None:
-            out.append(line)
+            out.append((n, line) if numbered else line)
     return out
 
 
@@ -292,7 +310,55 @@ class Coverage:
                     self.error(f"admin/{p.name}", text.count("\n", 0, m.start()) + 1,
                                f"setup check {name} is not in {MONITORING}#setup-checks")
 
-    def check_all(self):
+    def check_placeholders(self):
+        for p in [self.root / "CHANGELOG.md", *sorted((self.root / "docs").rglob("*.md"))]:
+            if not p.is_file():
+                continue
+            for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                for m in PLACEHOLDER.finditer(line):
+                    self.error(p.relative_to(self.root).as_posix(), n,
+                               f"{m.group(0)}: the upstream pull request's number, once it is opened")
+
+    def check_avatar_fix(self):
+        cited = []
+        for n, line in enumerate((self.read("CHANGELOG.md") or "").splitlines(), 1):
+            if "(#31)" in line:
+                cited += [("CHANGELOG.md", n, m.group(1) or m.group(2)) for m in FXA_PR.finditer(line)]
+        for page, anchor in AVATAR_FIX_DOCS:
+            for n, line in section(self.read(page) or "", anchor, numbered=True) or []:
+                cited += [(page, n, m.group(1) or m.group(2)) for m in FXA_PR.finditer(line)]
+        if not cited:
+            return
+        # the uncommented entries of the manifest: their repo and pr
+        pinned, entry = set(), {}
+        for line in (self.read("upstream-patches.yml") or "").splitlines() + ["- id:"]:
+            if line.startswith("- "):
+                if entry.get("repo") == "mozilla/fxa" and entry.get("pr", "").isdigit():
+                    pinned.add(entry["pr"])
+                entry = {}
+            m = re.match(r"^(?:- |  )(repo|pr):\s*(\S+)", line)
+            if m:
+                entry[m.group(1)] = m.group(2)
+        for line in (self.read("config/fxa/fixed-in") or "").splitlines():
+            m = re.match(r"^mozilla/fxa#(\d+)\s", line)
+            if m:
+                pinned.add(m.group(1))
+        m = re.search(r"^FXA_AVATAR_FIX_PR=(\S*)", self.read("tests/fxa_fix.sh") or "", re.M)
+        fix_pr = m.group(1) if m else ""
+        for page, n, pr in sorted(set(cited), key=cited.index):
+            if pr not in pinned:
+                self.error(page, n, f"mozilla/fxa#{pr}, the fix of #31: no uncommented entry of "
+                           "upstream-patches.yml for it (repo mozilla/fxa, pr) nor a line of config/fxa/fixed-in")
+            if fix_pr != f"mozilla/fxa#{pr}":
+                self.error(page, n, f"mozilla/fxa#{pr}, the fix of #31: tests/fxa_fix.sh has "
+                           f"FXA_AVATAR_FIX_PR={fix_pr}")
+
+    def check_all(self, only=None):
+        if only in (None, "placeholders"):
+            self.check_placeholders()
+            self.check_avatar_fix()
+        if only == "placeholders":
+            return
         self.check_values()
         self.check_metrics()
         self.check_events()
@@ -303,9 +369,10 @@ class Coverage:
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--root", default=Path(__file__).resolve().parent.parent, help="the repository (default: this one)")
+    p.add_argument("--only", choices=["coverage", "placeholders"], help="only these checks (default: all)")
     args = p.parse_args(argv)
     c = Coverage(args.root)
-    c.check_all()
+    c.check_all(args.only)
     for e in c.errors:
         print(e)
     print(f"{len(c.errors)} gap(s) in the docs", file=sys.stderr)

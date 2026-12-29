@@ -33,6 +33,7 @@ Symptoms and their fixes, by area. Each entry starts with what you see: an error
 - **`fxa-migrations` stops at once with `Access denied for user` and `not retried`.** The accounts database refused `FXA_MYSQL_USER`: a wrong `FXA_MYSQL_PASSWORD`, or missing grants. Unlike a server that does not answer yet, which is retried for 5 minutes, this stops at the first try. Fix the password or the grants ([Your own server](databases.md#your-own-server)), then start again. With the Helm chart the auth pod stays in its init containers until then. With Mozilla's own images (v1.350.0 on, without [mozilla/fxa#21731](https://github.com/mozilla/fxa/pull/21731) until a release has it), `fxa-migrations` exits without that error instead and is retried like a server not up yet, for 5 minutes: check the password and the grants when the migrations never finish.
 - **`docker compose up -d` stops with an error after an upgrade.** `fxa-migrations` failed: `docker compose logs fxa-migrations` says why. To go back to the older release, restore the backup: see [Self-hosted accounts](upgrading.md#self-hosted-accounts).
 - **`fxa-auth` stops at once with `Config 'mfa.jwt.secretKey' must be set in production`** (or `must be at least 32 bytes`), and stays `unhealthy`. The accounts image is v1.349.0 or later, the checkout older: since v1.349.0 the auth server needs its own key for the tokens that guard the password, email and 2-step changes. Update the checkout (`git pull`), then `docker compose up -d` (Quadlets: `./prepare_environment.sh --render-units`, then restart the units it names; Helm: a chart from then on). It derives the key from `FXA_OAUTH_SECRET`, nothing to add to `.env`: see [Self-hosted accounts](upgrading.md#self-hosted-accounts).
+- **An uploaded profile picture shows for a few seconds, then goes back to the letter avatar.** An accounts image without the upstream fix takes the uploaded pictures for letter avatars and deletes their rows from the database: see [A profile picture goes back to the letter avatar](#a-profile-picture-goes-back-to-the-letter-avatar).
 - **The accounts services stay `(health: starting)`.** They can take a few minutes after a start or an upgrade.
 - **A new release runs on the old schema with Quadlets.** `podman auto-update` replaced the accounts services without running the migrations: see [Quadlets](upgrading.md#quadlets).
 - **Firefox refuses to sign in to your accounts server.** The release is too old for that Firefox (for example Firefox 154 needs a recent one, because it switched to Bearer tokens). Upgrade: see [Self-hosted accounts](upgrading.md#self-hosted-accounts).
@@ -65,6 +66,86 @@ Until then, set `SCOPED_KEYS_VALIDATION` on `fxa-content`, JSON on one line, wit
 
 With compose, in a compose file of your own added at the end of `COMPOSE_FILE` in `.env` ([The compose files](install/compose.md#the-compose-files)), under `services: fxa-content: environment:`, in single quotes; with the Quadlets, an `Environment='SCOPED_KEYS_VALIDATION=...'` line in a drop-in of `firefox-sync-fxa-content.container`; with the Helm chart, `kubectl set env` on the `fxa-content` Deployment (the next `helm upgrade` takes it away). After the upgrade, remove the variable: as long as it is set, it replaces the list of the release (the content server's log says `SCOPED_KEYS_VALIDATION is set`). Delete the line rather than leaving it empty: `fxa-content` does not start with an empty one.
 
+### A profile picture goes back to the letter avatar
+
+Accounts images without the fix (Mozilla's releases up to v1.350.0 at least, and ours before it) take every avatar under `FXA_PROFILE_URL` for a letter avatar, and so the uploaded pictures of `FXA_PROFILE_URL/img/` too ([Profile pictures](accounts.md#profile-pictures)). On the next profile load the profile server selects a letter avatar instead and deletes the picture's row from the `fxa_profile` database. The picture's files stay in the profile images volume.
+
+The fix is in our accounts images that carry [mozilla/fxa#22129](https://github.com/mozilla/fxa/pull/22129), the upstream fix that [upstream-patches.yml](reference/images.md#upstream-patches) applies. Our images list it in their label, as `mozilla/fxa#22129@…`. This reads the label of the image the profile server runs:
+
+```bash
+docker image inspect -f '{{index .Config.Labels "org.firefox-sync.upstream-patches"}}' "$(docker inspect -f '{{.Image}}' "$(docker compose ps -q fxa-profile)")"
+```
+
+Mozilla's own images have no label: they have the fix from the release that [config/fxa/fixed-in](/config/fxa/fixed-in) names for mozilla/fxa#22129, once Mozilla has released it.
+
+On an image with the fix, the simplest way back is to upload the picture again. To give an account back the picture it had instead, put its row back as below. Don't do it on an image without the fix: the next profile load deletes the row again.
+
+The commands below are for compose, run in the checkout. For the Quadlets and the chart, see [Other setups](#other-setups) under them. The database client of the commands is `docker compose exec -T fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot'`, written `<client>` below. With an accounts image before v1.344.0, the row was kept but no longer selected: step 1's list is then empty. Find the account's uid as at the end of step 1, then its uploads are its rows, `SELECT LOWER(HEX(id)) FROM fxa_profile.avatars WHERE url LIKE '%/img/a/%' AND userId = UNHEX('<uid>')`; step 3 selects one again.
+
+1. Find the deleted pictures and their accounts. The files of a picture are named by its id: `<id>`, plus `<id>_small` and `<id>_large`.
+
+    On MySQL (`FXA_DB=mysql`, the default), the database's binary log keeps every deleted row for 30 days, the uid of its account included. [db/mysql/repair/avatar-owners.sh](/db/mysql/repair/avatar-owners.sh) lists each deleted upload as `<id> <uid>`, oldest first. It runs in MariaDB's image, because the MySQL image has no `mysqlbinlog`, with the database's files mounted read-only, and writes no copy of the log anywhere. `--security-opt label=disable` lets it read the checkout on an SELinux host (Fedora, RHEL): only this throwaway container runs without its SELinux label, the stack's containers keep theirs:
+
+    ```bash
+    docker run --rm --volumes-from "$(docker compose ps -q fxa-db):ro" -v "$PWD/db/mysql/repair:/repair:ro" --security-opt label=disable --entrypoint sh mariadb:lts /repair/avatar-owners.sh
+    docker compose exec fxa-profile ls /fxa/packages/fxa-profile-server/var/public
+    ```
+
+    Keep the lines whose `<id>` file is still there: an upload that its owner removed has no files left. An account the bug hit several times has a line for each picture, the newest last. A `?` instead of the uid means that line couldn't be read with certainty: treat it as below.
+
+    It needs a log of whole rows: `binlog_format=ROW` and `binlog_row_image=FULL`, the defaults of MySQL 8 and 9 and of the stack's `fxa-db`. It fails, and says why, when it can't use the log: no binary log files (binary logging off, or the logs purged), a log `mariadb-binlog` can't read (with `binlog_transaction_compression` on, for one), or a log of statements or of partial rows. It never prints an owner it couldn't read from a whole deleted row, and says so when the log has no deleted upload. In those cases, and on MariaDB (its binary log is off), the database no longer says whose a picture was. The files without a row are the ones whose id isn't in `SELECT LOWER(HEX(id)) FROM fxa_profile.avatars` (skip `00000000000000000000000000000000`, the default picture). Open `https://profile.example.com/img/a/<id>` to see each one, and only restore a picture whose owner you're sure of. To find the uid of the user who asked, ask them for it ([Find the uid of an account](limits.md#find-the-uid-of-an-account): Firefox shows it), or, with the admin UI on, open `/find?q=<their email>`: the account page shows the account id, which is the uid. As a last resort, list every verified email with its uid and read it off, `/` to search: `echo "SELECT email, LOWER(HEX(uid)) FROM fxa.emails WHERE isVerified = 1 ORDER BY 1;" | <client> | less`. That shows every account's email: don't save the output or share your screen while it's open.
+
+1. See whose the uids are. [db/mysql/repair/avatar-restore.sh](/db/mysql/repair/avatar-restore.sh) `--emails` takes uids, one or more, and prints the SQL that lists their verified emails, read only:
+
+    ```bash
+    sh db/mysql/repair/avatar-restore.sh --emails <uid> <uid>... | <client>
+    ```
+
+    Each line is a uid, one of its verified emails, and `primary` or `secondary`. Match the user who asked to their uid by eye. A uid without a line is an account deleted since: skip its pictures. The script takes only uids of 32 hex characters, so nothing a user wrote reaches the shell or the SQL.
+
+1. Check that the picture's file is there, `docker compose exec fxa-profile ls -l /fxa/packages/fxa-profile-server/var/public/<id>` (the SQL can't see that volume), then put its row back and select it. `avatar-restore.sh` prints the SQL that does it, [avatar-restore.sql](/db/mysql/repair/avatar-restore.sql) with its inputs. Give it the uid, the picture's id and your `FXA_PROFILE_URL`:
+
+    ```bash
+    sh db/mysql/repair/avatar-restore.sh --uid <uid> --id <id> --base https://profile.example.com | <client>
+    ```
+
+    The script refuses a uid or an id that isn't 32 hex characters and a base that isn't one `http(s)://` URL, says why, and the client gets nothing; it passes the values to the SQL as hex. The SQL prints what it changed: `put back and selected <url> for uid <uid>` (the row and the selection), `selected <url> for uid <uid>` (a row kept, the selection only), or `nothing changed:` and why. After a change, it says which avatar the account had selected before (`selected before: <id>`, or `none selected before`), and under `undo` it prints the SQL that undoes it: keep it. It changes nothing unless the account exists, `--base` is the address the stored avatars are under (in any case: the URL is written as they have it), and the id is free or already that account's uploaded picture (never a letter avatar), so it can't take a picture another account has. It replaces the avatar the account has selected now. Running it again changes nothing more.
+
+    Check the URL of the result line: it must be under your `FXA_PROFILE_URL` of today. An instance whose `FXA_PROFILE_URL` changed has avatars under the old address too, and one under it won't load: undo, then run it again with the current address.
+
+    To undo it, give the client that `undo` line. After a put back, it deletes the row (its selection goes with it) and selects the avatar from before again, if there was one (the letter avatar the bug left); after a selection only, it puts back the selection from before, or, if that avatar is gone, leaves none selected (a new letter avatar comes with the next profile load). It changes the selection only while the restored picture is still the selected one: a picture uploaded since stays. Running it twice changes nothing more. With several restores on one account, run their undo lines newest first: each one puts back the selection the next older restore left, so in another order an older undo deletes a picture a newer one still has to go back from, and the account can end up with no picture or with one it had replaced. Then drop the cache as in the next step:
+
+    ```bash
+    echo "<the undo line>" | <client>
+    ```
+
+1. The profile server keeps each profile in Redis for up to an hour. The picture shows again once that runs out, or right away when you drop that account's copy, with the uid of the result line:
+
+    ```bash
+    docker compose exec fxa-profile node -e "fetch('http://localhost:1111/v1/cache/<uid>', {method: 'DELETE', headers: {authorization: 'Bearer ' + process.env.AUTH_SECRET_BEARER_TOKEN}}).then(r => console.log(r.status))"
+    ```
+
+    It prints 200.
+
+#### Other setups
+
+| | Compose | Quadlets (the user running them) | Helm chart (release `ffs`) |
+|---|---|---|---|
+| the accounts database | `docker compose exec -T fxa-db` | `podman exec -i firefox-sync-fxa-db` | `kubectl exec -i ffs-firefox-sync-fxa-db-0 --` |
+| the profile server | `docker compose exec fxa-profile` | `podman exec firefox-sync-fxa-profile` | `kubectl exec deploy/ffs-firefox-sync-fxa-profile -c profile --` |
+| the binary log, step 1 | `docker run --rm --volumes-from "$(docker compose ps -q fxa-db):ro" --security-opt label=disable …` | `podman run --rm --volumes-from firefox-sync-fxa-db:ro --security-opt label=disable …` (`docker.io/library/mariadb:lts`) | copy it out first, see below |
+| the running image's label | `docker inspect -f '{{.Image}}' "$(docker compose ps -q fxa-profile)"` | `podman inspect -f '{{.Image}}' firefox-sync-fxa-profile`, then `podman image inspect -f '{{index .Labels "org.firefox-sync.upstream-patches"}}'` | the image the pod runs, by digest: `kubectl get pod -l app.kubernetes.io/instance=ffs,app.kubernetes.io/component=fxa-profile -o jsonpath='{.items[0].status.containerStatuses[?(@.name=="profile")].imageID}'`, then `docker buildx imagetools inspect --format '{{json .Image}}' <that image> \| grep -o '"org.firefox-sync.upstream-patches": *"[^"]*"'` (one line per platform: the image is a multi-platform index). An image you loaded into the cluster yourself has no registry digest there: use the pod's image name, `.spec.containers[?(@.name=="profile")].image` |
+
+With the chart, copy the binary log out of the database's pod, then read the copy. 30 days of it can take gigabytes: check the size first, and copy it to a directory outside the checkout, here `/tmp/binlogs`:
+
+```bash
+kubectl exec ffs-firefox-sync-fxa-db-0 -- sh -c 'du -ch /var/lib/mysql/binlog.[0-9]* | tail -n 1'
+mkdir /tmp/binlogs && kubectl exec ffs-firefox-sync-fxa-db-0 -- sh -c 'cd /var/lib/mysql && tar -c binlog.[0-9]*' | tar -x -C /tmp/binlogs
+docker run --rm -v /tmp/binlogs:/binlogs:ro -v "$PWD/db/mysql/repair:/repair:ro" --security-opt label=disable --entrypoint sh mariadb:lts /repair/avatar-owners.sh /binlogs
+```
+
+Delete `/tmp/binlogs` afterwards: it holds the accounts' data. With your own database server, give the SQL of steps 1 to 3 and the undo to your client (one that asks for its password works too), as a user that can write `fxa_profile` and read `fxa.accounts` and `fxa.emails`; step 4 as for compose. If yours keeps a binary log, check it is one of whole rows (`SHOW VARIABLES LIKE 'binlog_format'` ROW, `SHOW VARIABLES LIKE 'binlog_row_image'` FULL; the script refuses another one), find its files with `SHOW VARIABLES LIKE 'log_bin_basename'` (for example `/var/lib/mysql/mysqld-bin`), copy them out as above and give the script their directory and name: `/repair/avatar-owners.sh /binlogs mysqld-bin`. A MariaDB server's own binary log works too, in ROW format.
+
 ## Backups
 
 - **The `backup` or `backup-fxa` container is `unhealthy`.** Its loop stopped, its last run failed, or the last good run is more than 25 hours old. `docker compose logs backup` says which. See [Check that it runs](backups.md#check-that-it-runs).
@@ -78,7 +159,7 @@ With compose, in a compose file of your own added at the end of `COMPOSE_FILE` i
 - **`prepare_environment.sh` stops with `ERROR: <unit> needs <NAME>, which is not set in .env`.** A unit has a `%NAME%` placeholder the script has no value for: the units of `config/quadlet/` and the script come from different releases. Use the files of one release.
 - **A one-shot unit does not run again** (the migrations, the init container, the sign-up policy). They stay "active" after their first run. Stop them along with the units that need them, as in [Quadlets](upgrading.md#quadlets).
 - **The Sync server's state, logs and health checks.** See [Check the units](install/podman.md#check-the-units).
-- **MySQL containers that cannot find `/etc/my.cnf` or their error messages, and that Podman cannot stop (`given PID did not die within timeout`), on an Ubuntu host with `mysql-server` installed.** The host's AppArmor profile for `/usr/sbin/mysqld` confines the `mysqld` of the `mysql` image in rootless Podman's containers too, as in [Kubernetes](#kubernetes): disable that profile as said there, or use MariaDB (the default) or PostgreSQL.
+- **MySQL containers that cannot find `/etc/my.cnf` or their error messages, and that Podman cannot stop (`given PID did not die within timeout`), on an Ubuntu host with `mysql-server` installed.** The host's AppArmor profile for `/usr/sbin/mysqld` confines the `mysqld` of the `mysql` image in rootless Podman's containers too, as in [Kubernetes](#kubernetes). Without `/etc/my.cnf` the server puts its socket in `/var/lib/mysql/mysql.sock`, so the client in the container, as in `podman exec -i firefox-sync-fxa-db mysql ...`, stops with `ERROR 2002 (HY000): Can't connect to local MySQL server through socket '/var/run/mysqld/mysqld.sock'`, while the services, which connect over TCP, work. Disable that profile as said there, then restart the database's unit, or use MariaDB or PostgreSQL.
 - **An init container stops with `Timeout waiting for database connection (postgres_db:5432): ... could not translate host name "postgres_db"`** (or `Unknown server host 'tokenserver_db'`) **right after `docker compose up -d` recreated the stack, with docker compose on Podman 4** (Ubuntu 24.04's Podman 4.9). The database container runs and is healthy, but Podman's DNS (aardvark-dns) does not find it: now and then Podman 4's network tools lose track of a container that compose recreated along with the others of its network. Run `docker compose down` (it keeps the volumes, unlike `down -v`), then `docker compose up -d`. We have seen it on Podman 4.9 only, not on Podman 5.
 - **`rootless netns: kill network process: permission denied` on Ubuntu 26.04.** Ubuntu's AppArmor profile of `pasta` refuses the signal Podman sends it when the last container of its bridge networks goes ([Ubuntu bug 2154379](https://bugs.launchpad.net/bugs/2154379)): `docker compose up` on the Podman socket cannot remove the containers it recreates. Until Ubuntu fixes it, let `pasta` receive that signal, as CI does ([pasta-apparmor.sh](/.github/scripts/pasta-apparmor.sh)), and again after an update of the `passt` package puts the profile back:
 

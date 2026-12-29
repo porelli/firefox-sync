@@ -232,6 +232,19 @@ metrics_show() {
 }
 SYNC_DB=${SYNC_DB:-mariadb}
 case "${SYNC_DB}" in mariadb|mysql|postgres) ;; *) echo "SYNC_DB: mariadb, mysql or postgres"; exit 2 ;; esac
+# A host with Ubuntu's mysql-server (the GitHub runners) has an AppArmor profile for
+# /usr/sbin/mysqld that confines the mysqld of the mysql image in rootless Podman too
+# (docs/troubleshooting.md#podman): no /etc/my.cnf, so the server's socket is the compiled
+# /var/lib/mysql/mysql.sock, not the /var/run/mysqld/mysqld.sock of the container's client
+# (ERROR 2002 in podman exec ... mysql), and podman cannot stop it. Any MySQL server here: the
+# Sync databases on MySQL, or the accounts' (FXA_DB=mysql, the default)
+if { [ "${SYNC_DB}" = mysql ] || { [ -z "${SKIP_FXA:-}" ] && [ "${FXA_DB:-mysql}" != mariadb ]; }; } \
+  && [ -e /etc/apparmor.d/usr.sbin.mysqld ] && [ ! -e /etc/apparmor.d/disable/usr.sbin.mysqld ] \
+  && [ "$(cat /sys/module/apparmor/parameters/enabled 2> /dev/null)" = Y ]; then
+  echo "the host's AppArmor profile /usr/sbin/mysqld would confine MySQL in the containers; disable it first:"
+  echo "  sudo ln -s /etc/apparmor.d/usr.sbin.mysqld /etc/apparmor.d/disable/ && sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.mysqld"
+  exit 2
+fi
 SYNC_UP=('ffs_up{component="Sync server"} 1' 'ffs_up{component="Tokenserver database"} 1')
 # signed in with the default Secure cookie over plain http: curl, like browsers, keeps
 # it for localhost
@@ -1083,7 +1096,7 @@ check "$(hb)" 200 "/__heartbeat__ (quadlets, no admin UI)"
 check "$(journalctl --user -u firefox-sync-syncstorage.service --since "${QUADLET_SINCE}" --no-pager 2> /dev/null | grep -c 'Sending metrics')" 0 \
   "no metrics host without the admin UI (quadlets)"
 if [ "${FAILED}" != 0 ]; then
-  tail -20 setup-no-admin.log quadlet-no-admin-dryrun.log
+  tail -n 20 setup-no-admin.log quadlet-no-admin-dryrun.log
   journalctl --user -u 'firefox-sync-*' --since "${QUADLET_SINCE}" --no-pager | tail -40
 fi
 
@@ -1579,6 +1592,26 @@ if [ -z "${SKIP_FXA:-}" ]; then
     'ffs_up{component="Accounts Redis"} 1' 'ffs_accounts 0')" all "admin UI reaches the accounts services (quadlets)"
   check "$(podman healthcheck run firefox-sync-admin > /dev/null 2>&1; echo $?)" 0 "admin UI healthcheck (quadlets with accounts)"
   check "$(curl -s http://127.0.0.1:${ADMIN_PORT}/login | grep -c '>Sign in with Mozilla account</a>')" 1 "admin UI offers the accounts' sign-in (quadlets)"
+  # docs/troubleshooting.md#other-setups: the Quadlets' forms of the profile picture restore
+  # (issue #31; tests/e2e-fxa.sh and tests/helm-fxa.sh run it on a real upload): the SQL in
+  # firefox-sync-fxa-db (--emails, and nothing for a uid of no account), the binary log read through
+  # --volumes-from :ro (MySQL: a row deleted here found in it, rootless podman reading the
+  # database's files), the profile cache dropped in firefox-sync-fxa-profile
+  q_sql() { podman exec -i firefox-sync-fxa-db sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
+  q_none=$(printf '0%.0s' $(seq 31))1
+  got="$(sh db/mysql/repair/avatar-restore.sh --emails "${q_none}" | q_sql)|$(sh db/mysql/repair/avatar-restore.sh --uid "${q_none}" --id "$(printf '0%.0s' $(seq 32))" --base https://profile.fxa.invalid | q_sql)"
+  check "${got}" "|nothing changed: no account with that uid" "avatar-restore.sh --emails and the restore through podman exec -i firefox-sync-fxa-db (quadlets, ${FXA_DB}): a uid of no account, no email and nothing changed"
+  q_id=$(printf 'ef%.0s' $(seq 16)) q_uid=$(printf '12%.0s' $(seq 15))00
+  echo "INSERT INTO fxa_profile.avatars (id, url, userId, providerId) SELECT UNHEX('${q_id}'), 'https://profile.fxa.invalid/img/a/${q_id}', UNHEX('${q_uid}'), id FROM fxa_profile.avatar_providers WHERE name = 'fxa'; DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${q_id}');" | q_sql
+  got=$(podman run --rm --volumes-from firefox-sync-fxa-db:ro -v "$PWD/db/mysql/repair:/repair:ro" --security-opt label=disable --entrypoint sh docker.io/library/mariadb:lts /repair/avatar-owners.sh 2>&1; echo "exit $?")
+  if [ "${FXA_DB}" = mysql ]; then
+    check "$(grep -cx "${q_id} ${q_uid}" <<< "${got}") $(tail -n 1 <<< "${got}")" "1 exit 0" \
+      "avatar-owners.sh through podman run --volumes-from firefox-sync-fxa-db:ro: the row deleted here, its uid's last 0x00 byte included (quadlets)" || echo "${got}"
+  else
+    check "$(tail -n 1 <<< "${got}")" "exit 1" "avatar-owners.sh on MariaDB (no binary log): fails, saying why (quadlets)" || echo "${got}"
+  fi
+  check "$(podman exec firefox-sync-fxa-profile node -e "fetch('http://localhost:1111/v1/cache/$(printf '0%.0s' $(seq 32))', {method: 'DELETE', headers: {authorization: 'Bearer ' + process.env.AUTH_SECRET_BEARER_TOKEN}}).then(r => console.log(r.status))" 2>&1)" 200 \
+    "the profile cache dropped through podman exec firefox-sync-fxa-profile (quadlets)"
   # the backup of the accounts runs with that of Sync, before it (WantedBy=, Before=)
   timeout 600 systemctl --user start firefox-sync-backup.service
   check "$?" 0 "systemctl --user start firefox-sync-backup.service (quadlets with accounts)"

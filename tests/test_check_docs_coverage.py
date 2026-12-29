@@ -150,6 +150,44 @@ class Admin(unittest.TestCase):
         errors = run(self.files, "check_setup")
         self.assertEqual(errors, ["admin/web.go:15: setup check Old setting names is not in docs/admin/monitoring.md#setup-checks"])
 
+    def test_placeholders(self):
+        errors = run({"CHANGELOG.md": "- fixed by mozilla/fxa#21494\n- comes with mozilla/fxa#<number>\n",
+                      "docs/a/b.md": "x\n\nsee mozilla/fxa#<number>, once; mozilla-services/syncstorage-rs#TBD\n"  # check-links: ignore
+                                     "[a](accounts.md#profile-pictures) https://github.com/mozilla/fxa#readme <repository>#<number>\n"},
+                     "check_placeholders")
+        self.assertEqual([e.split(": ")[0] for e in errors], ["CHANGELOG.md:2", "docs/a/b.md:3", "docs/a/b.md:3"])  # check-links: ignore
+        self.assertIn("mozilla-services/syncstorage-rs#TBD:", errors[2])
+
+    def test_avatar_fix(self):
+        # the fix of #31 named with its number: pinned in the manifest (or released) and in
+        # tests/fxa_fix.sh, else an error per place
+        docs = {"CHANGELOG.md": "- other (#30), mozilla/fxa#1\n- the picture stays (#31), mozilla/fxa#123\n",
+                "docs/accounts.md": "# A\n## Profile pictures\nthe fix, mozilla/fxa#123\n## Other\nmozilla/fxa#9\n",
+                "docs/troubleshooting.md": "# T\n### A profile picture goes back to the letter avatar\nmozilla/fxa#123\n"}
+        entry = "- id: fxa-profile-monogram-prefix\n  repo: mozilla/fxa\n  pr: 123\n  sha: abc\n"
+        commented = "".join("# " + line + "\n" for line in entry.splitlines())
+        fix = "FXA_AVATAR_FIX_PR=mozilla/fxa#123\n"
+        self.assertEqual(run(dict(docs, **{"upstream-patches.yml": entry, "tests/fxa_fix.sh": fix}), "check_avatar_fix"), [])
+        self.assertEqual(run(dict(docs, **{"config/fxa/fixed-in": "mozilla/fxa#123 v1.351.0\n", "tests/fxa_fix.sh": fix}),
+                             "check_avatar_fix"), [])
+        errors = run(dict(docs, **{"upstream-patches.yml": commented, "tests/fxa_fix.sh": fix}), "check_avatar_fix")
+        self.assertEqual([e.split(": ")[0] for e in errors], ["CHANGELOG.md:2", "docs/accounts.md:3", "docs/troubleshooting.md:3"])
+        self.assertIn("no uncommented entry", errors[0])
+        errors = run(dict(docs, **{"upstream-patches.yml": entry, "tests/fxa_fix.sh": "FXA_AVATAR_FIX_PR=\n"}), "check_avatar_fix")
+        self.assertEqual(len(errors), 3, errors)
+        self.assertIn("FXA_AVATAR_FIX_PR=", errors[0])
+        # a number only in a link's URL counts too; a link and its text, once
+        linked = dict(docs, **{"docs/accounts.md": "## Profile pictures\n[the fix](https://github.com/mozilla/fxa/pull/123)\n",
+                                "docs/troubleshooting.md": "## A profile picture goes back to the letter avatar\n"
+                                "[mozilla/fxa#123](https://github.com/mozilla/fxa/pull/123)\n"})
+        errors = run(dict(linked, **{"tests/fxa_fix.sh": fix}), "check_avatar_fix")
+        self.assertEqual([e.split(": ")[0] for e in errors], ["CHANGELOG.md:2", "docs/accounts.md:2", "docs/troubleshooting.md:2"])
+        # not numbered yet (the placeholder check's case), or another pull request's entry: nothing here
+        self.assertEqual(run({"CHANGELOG.md": "- the picture stays (#31), mozilla/fxa#<number>\n"}, "check_avatar_fix"), [])
+        errors = run(dict(docs, **{"upstream-patches.yml": entry.replace("pr: 123", "pr: 124"), "tests/fxa_fix.sh": fix}),
+                     "check_avatar_fix")
+        self.assertEqual(len(errors), 3, errors)
+
     def test_missing_section(self):
         files = dict(self.files, **{"docs/admin/monitoring.md": "# Monitoring\n"})
         errors = run(files, "check_metrics")

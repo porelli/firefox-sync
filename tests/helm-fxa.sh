@@ -1527,8 +1527,13 @@ fxa_e2e_main() {
   # what Firefox does, over HTTPS through the Ingresses (Traefik, the test CA) as through
   # compose's Caddy: test_fxa_flow.py (the configuration, the pages served here, sign-up with
   # the code from the mail catcher, the keys, Sync, a second device, wrong passwords, Sync
-  # again after the admin UI's reset)
-  fxa_job flow "${SYNC_IMAGE}" /tests/test_fxa_flow.py || fail "test_fxa_flow.py failed"
+  # again after the admin UI's reset; an uploaded profile picture kept or not: fxa_avatar_fix)
+  # shellcheck source=tests/fxa_fix.sh
+  source "${REPO_ROOT}/tests/fxa_fix.sh"
+  local avatar_fix
+  avatar_fix=$(fxa_avatar_fix "${fxa_image}") || exit 2
+  echo "== ${fxa_image}: FXA_AVATAR_FIX=${avatar_fix} (tests/fxa_fix.sh)"
+  fxa_job flow "${SYNC_IMAGE}" /tests/test_fxa_flow.py FXA_AVATAR_FIX="${avatar_fix}" || fail "test_fxa_flow.py failed"
   got=$(kubectl logs job/fxa-test-flow | tail -1)
   [[ "${got}" =~ ^[0-9]+\ passed(,\ [0-9]+\ warnings?)?\ in ]] || fail "test_fxa_flow.py: not every test passed: ${got}"
   check "test_fxa_flow.py through the Ingresses over HTTPS: ${got}"
@@ -1587,7 +1592,7 @@ session.verify_email_code(wait_for_code(email))
 oauth = OAuthClient(client_id=FIREFOX_CLIENT_ID, server_url=AUTH)
 challenge, verifier = oauth.generate_pkce_challenge()
 res = requests.post(f"{AUTH}/v1/oauth/authorization",
-                    json={"client_id": FIREFOX_CLIENT_ID, "scope": "profile:write", "state": "avatar", **challenge},
+                    json={"client_id": FIREFOX_CLIENT_ID, "scope": "profile profile:write", "state": "avatar", **challenge},
                     headers={"Authorization": f"Bearer fxs_{HawkTokenAuth(session.token, 'sessionToken').id}"}, timeout=30)
 assert res.status_code == 200, res.text
 data = res.json()
@@ -1665,6 +1670,98 @@ print(res.status_code, hashlib.sha256(res.content).hexdigest())
 PY
 ) || fail "the avatar after the restart: ${got}"
   [[ "${got}" == "200 ${avatar_sha}" ]] || fail "the avatar after kubectl rollout restart ${profile}: ${got}, before 200 ${avatar_sha}"
+  # issue #31: alice's profile loaded (as Firefox does) keeps her upload with the fix, else
+  # selects her letter avatar and deletes the upload's row; then the chart's commands of
+  # docs/troubleshooting.md#a-profile-picture-goes-back-to-the-letter-avatar give it back
+  got=$(fxa_py ip-b TOKEN="${token}" <<'PY'
+import os
+import requests
+res = requests.get(f"{os.environ['FXA_PROFILE_URL']}/v1/profile", headers={"Authorization": f"Bearer {os.environ['TOKEN']}"}, timeout=30)
+print(res.status_code, res.json().get("avatar"))
+PY
+) || fail "alice's profile: ${got}"
+  [[ "${got}" == "200 $([[ "${avatar_fix}" == 1 ]] && echo "${avatar_url}" || echo "https://profile.fxa.test/v1/avatar/${alice:0:1}")" ]] \
+    || fail "alice's profile with FXA_AVATAR_FIX=${avatar_fix}: ${got}"
+  avatar_sql() { kubectl exec -i "${DB_POD}" -- sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" "$(command -v mariadb || command -v mysql)" -uroot -N' 2>&1; }
+  # avatar_restore <uid> <id>: the docs' step 3, avatar-restore.sh into the client, its whole
+  # output, lines joined by ";" (the result, the undo line after a change, a refusal or an SQL
+  # error: output to compare, not an exit of set -e)
+  avatar_restore() {
+    local out
+    out=$({ sh "${REPO_ROOT}/db/mysql/repair/avatar-restore.sh" --uid "$1" --id "$2" --base "${BASE:-https://profile.fxa.test}" | avatar_sql; } 2>&1 || true)
+    printf '%s' "${out//$'\n'/;}"
+  }
+  local alice_uid other_uid
+  alice_uid=$(echo "SELECT LOWER(HEX(uid)) FROM fxa.accounts WHERE normalizedEmail = '${alice}';" | avatar_sql)
+  other_uid=$(echo "SELECT LOWER(HEX(uid)) FROM fxa.accounts WHERE normalizedEmail <> '${alice}' LIMIT 1;" | avatar_sql)
+  [[ "$(echo "SELECT COUNT(*) FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}');" | avatar_sql)" == "${avatar_fix}" ]] \
+    || fail "alice's upload ${avatar_id}: its row not $([[ "${avatar_fix}" == 1 ]] && echo kept || echo deleted) with FXA_AVATAR_FIX=${avatar_fix}"
+  if [[ "${backend}" == mysql && -z "${external}" && "${avatar_fix}" == 0 ]]; then
+    local binlogs
+    binlogs=$(mktemp -d)
+    kubectl exec "${DB_POD}" -- sh -c 'cd /var/lib/mysql && tar -c binlog.[0-9]*' | tar -x -C "${binlogs}"
+    [[ "$(kubectl exec "${DB_POD}" -- sh -c 'du -ch /var/lib/mysql/binlog.[0-9]* | tail -n 1')" == *total ]] || fail "du of the binary log in ${DB_POD}, as the docs check its size"
+    got=$(docker run --rm -v "${binlogs}:/binlogs:ro" -v "${REPO_ROOT}/db/mysql/repair:/repair:ro" --security-opt label=disable --entrypoint sh docker.io/library/mariadb:lts /repair/avatar-owners.sh /binlogs 2>&1)
+    rm -rf "${binlogs}"
+    grep -qx "${avatar_id} ${alice_uid}" <<< "${got}" || fail "the binary log copied out of ${DB_POD}: no '${avatar_id} ${alice_uid}' in ${got}"
+  fi
+  # step 2: alice's uid gives her verified email
+  got=$({ sh "${REPO_ROOT}/db/mysql/repair/avatar-restore.sh" --emails "${alice_uid}" | avatar_sql; } 2>&1 || true)
+  [[ "${got}" == "${alice_uid}"$'\t'"${alice}"$'\tprimary' ]] || fail "avatar-restore.sh --emails for alice's uid: ${got}"
+  got="$(avatar_restore "$(printf '0%.0s' $(seq 31))1" "${avatar_id}")|$(avatar_restore "${alice_uid}" 0123)|$(BASE=https://accounts.fxa.test avatar_restore "${alice_uid}" "${avatar_id}")"
+  [[ "${got}" == "nothing changed: no account with that uid|avatar-restore: --id: 32 hex characters, the name of the picture's file, not 0123|nothing changed: no avatar is stored under that @base, set it to FXA_PROFILE_URL" ]] \
+    || fail "the restore, unknown uid, short id and wrong @base: ${got}"
+  local prev_sel was="none selected before"
+  prev_sel=$(echo "SELECT LOWER(HEX(avatarId)) FROM fxa_profile.avatar_selected WHERE userId = UNHEX('${alice_uid}');" | avatar_sql)
+  [[ -z "${prev_sel}" ]] || was="selected before: ${prev_sel}"
+  # its undo line: the selection from before back (only while the upload is selected), the row deleted
+  local undo="DELETE FROM fxa_profile.avatars WHERE id = UNHEX('${avatar_id}') AND userId = UNHEX('${alice_uid}');"
+  [[ -z "${prev_sel}" ]] || undo="UPDATE fxa_profile.avatar_selected SET avatarId = UNHEX('${prev_sel}') WHERE userId = UNHEX('${alice_uid}') AND avatarId = UNHEX('${avatar_id}') AND EXISTS (SELECT 1 FROM fxa_profile.avatars WHERE id = UNHEX('${prev_sel}')); ${undo}"
+  local first="put back and selected ${avatar_url} for uid ${alice_uid} (${was}): now drop the profile cache of that uid;${undo}"
+  [[ "${avatar_fix}" == 1 ]] && first="nothing changed: ${avatar_url} for uid ${alice_uid} is already selected"
+  got="$(avatar_restore "${alice_uid}" "${avatar_id}")|$(avatar_restore "${alice_uid}" "${avatar_id}")"
+  [[ "${got}" == "${first}|nothing changed: ${avatar_url} for uid ${alice_uid} is already selected" ]] || fail "the restore for alice, twice: ${got}"
+  [[ -n "${other_uid}" ]] || fail "no other account than alice's for the wrong-account case"
+  got=$(avatar_restore "${other_uid}" "${avatar_id}")
+  [[ "${got}" == "nothing changed: that id is another account's picture" ]] || fail "the restore with another account's uid: ${got}"
+  [[ "$(echo "SELECT COUNT(*) FROM fxa_profile.avatars a JOIN fxa_profile.avatar_selected s ON s.avatarId = a.id AND s.userId = a.userId WHERE a.id = UNHEX('${avatar_id}') AND a.url = '${avatar_url}';" | avatar_sql)" == 1 ]] \
+    || fail "alice's upload not back, selected, after the restore"
+  cached() { kubectl exec "${redis}" -- redis-cli --scan --pattern "fxa-profile:*profileCache*:${alice_uid}*" | grep -c . || true; }
+  local cached_before
+  cached_before=$(cached)
+  got=$(kubectl exec "${profile}" -c profile -- node -e "fetch('http://localhost:1111/v1/cache/${alice_uid}', {method: 'DELETE', headers: {authorization: 'Bearer ' + process.env.AUTH_SECRET_BEARER_TOKEN}}).then(r => console.log(r.status))")
+  [[ "${got} ${cached_before} $(cached)" =~ ^200\ [1-9][0-9]*\ 0$ ]] || fail "alice's profile cache drop: ${got}, her entries in Redis before ${cached_before}, after $(cached)"
+  # what Firefox then reads: /v1/avatar, and with the fix /v1/profile too (without it, a
+  # profile load would delete the row again)
+  got=$(fxa_py ip-b TOKEN="${token}" FIX="${avatar_fix}" <<'PY'
+import os
+import requests
+auth = {"Authorization": f"Bearer {os.environ['TOKEN']}"}
+got = [requests.get(f"{os.environ['FXA_PROFILE_URL']}/v1/avatar", headers=auth, timeout=30).json().get("avatar")]
+if os.environ["FIX"] == "1":
+    got.append(requests.get(f"{os.environ['FXA_PROFILE_URL']}/v1/profile", headers=auth, timeout=30).json().get("avatar"))
+print(" ".join(got))
+PY
+)
+  [[ "${got}" == "${avatar_url}$([[ "${avatar_fix}" == 1 ]] && echo " ${avatar_url}")" ]] || fail "alice's avatar after the restore and the cache drop: ${got}"
+  # docs/troubleshooting.md#other-setups: the image the profile pod runs, by its digest
+  got=$(kubectl get pod -l "app.kubernetes.io/instance=${REL},app.kubernetes.io/component=fxa-profile" -o jsonpath='{.items[0].status.containerStatuses[?(@.name=="profile")].imageID}')
+  [[ "${got}" == *sha256:* ]] || fail "the profile pod's imageID, as the docs read it: ${got}"
+  # and its label, with the docs' command (an index: .Image is per platform); an image loaded
+  # into the cluster (kind load, as here) has no registry digest: the pod's image name then
+  local label image
+  image=$(kubectl get pod -l "app.kubernetes.io/instance=${REL},app.kubernetes.io/component=fxa-profile" -o jsonpath='{.items[0].spec.containers[?(@.name=="profile")].image}')
+  [[ "${got}" == "${image%:*}@sha256:"* ]] || got=${image}
+  label=$(docker buildx imagetools inspect --format '{{json .Image}}' "${got}" | grep -o '"org.firefox-sync.upstream-patches": *"[^"]*"' | sort -u) ||
+    fail "the label of ${got}, with docs/troubleshooting.md's command: none"
+  [[ "${label}" != *$'\n'* ]] || fail "the label of ${got} differs between its platforms: ${label}"
+  if [[ -n "${FXA_AVATAR_FIX_PR}" ]]; then
+    [[ "$([[ "${label}" == *"${FXA_AVATAR_FIX_PR}"* ]] && echo 1 || echo 0)" == "${avatar_fix}" || -n "${FXA_AVATAR_FIX:-}" ]] ||
+      fail "the label of ${got} (${label}) and FXA_AVATAR_FIX=${avatar_fix} disagree"
+  fi
+  local kept="her upload kept"
+  [[ "${avatar_fix}" == 1 ]] || kept="her upload's row deleted$([[ "${backend}" != mysql || -n "${external}" ]] || echo ", the binary log copied out naming her account")"
+  check "issue #31: alice's profile load with FXA_AVATAR_FIX=${avatar_fix}: ${kept}; the chart's restore of docs/troubleshooting.md: her verified email from her uid (--emails), nothing for an unknown uid, a short id, a wrong @base or another account's uid, her upload selected again (twice the same), her cache dropped (200, gone from Redis), the label of the image the profile pod runs read as the docs do$([[ "${avatar_fix}" == 1 ]] && echo ", /v1/profile her upload")"
   kubectl delete pod ip-a ip-b --wait=true > /dev/null
   check "avatars: the default one at https://profile.fxa.test/img/a/0… 200; alice's upload (profile:write) read back as the volume's bytes, the same after kubectl rollout restart ${profile} once Traefik routes to the new pod"
 

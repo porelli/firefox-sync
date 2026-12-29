@@ -63,8 +63,12 @@ jobs:
       # the gate of Dependabot's pull requests (docs/development/dependencies.md)
       - name: Self-test of the dependencies gate
         run: python3 -I tests/test_dependencies.py
+      # the profile picture restore's inputs (issue #31, docs/troubleshooting.md): on Linux, where
+      # sh is dash and grep GNU grep, no database
+      - name: Self-test of the avatar repair scripts
+        run: python3 -I tests/test_avatar_restore.py
       - name: Docs coverage
-        run: python3 -I tests/check_docs_coverage.py
+        run: python3 -I tests/check_docs_coverage.py --only coverage
       # the questions of prepare_environment.sh write what the setup before them wrote, for the
       # same choices (no container runtime: stubs, docs/development/testing.md)
       - name: Setup output
@@ -94,6 +98,11 @@ jobs:
             fi
           fi
           BASE="${BASE}" bash tests/setup_migrations.sh
+      # last, so the steps above run on a branch that waits for an upstream pull request's number:
+      # mozilla/fxa#<number> in CHANGELOG.md or docs/ fails it until the number is filled in
+      # (docs/development/testing.md#docs-coverage)
+      - name: Upstream pull request numbers
+        run: python3 -I tests/check_docs_coverage.py --only placeholders
   site:
     runs-on: ubuntu-latest
     env:

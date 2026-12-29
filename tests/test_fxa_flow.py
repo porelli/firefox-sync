@@ -9,14 +9,20 @@ Environment:
   SYNC_PUBLIC_URL             public URL of the sync server (node URL)
   MAILPIT_URL                    mail catcher API, e.g. http://mailpit:8025
   REQUESTS_CA_BUNDLE             CA of the test reverse proxy
+  FXA_PROFILE_URL                public URL of the profile server
+  FXA_AVATAR_FIX                 1: the accounts image keeps an uploaded profile picture
+                                 (tests/fxa_fix.sh, fxa_avatar_fix); else the test checks
+                                 upstream's bug is still there
 """
 
 import base64
 import hashlib
 import json
 import os
+import struct
 import time
 import uuid
+import zlib
 from urllib.parse import parse_qs, urlparse
 
 import hawkauthlib
@@ -30,6 +36,7 @@ from webob import Request
 CONTENT = os.environ["FXA_CONTENT_URL"].rstrip("/")
 AUTH = os.environ["FXA_AUTH_URL"].rstrip("/")
 SYNC = os.environ["SYNC_PUBLIC_URL"].rstrip("/")
+PROFILE = os.environ.get("FXA_PROFILE_URL", "").rstrip("/")
 MAILPIT = os.environ.get("MAILPIT_URL", "http://mailpit:8025").rstrip("/")
 FIREFOX_CLIENT_ID = "5882386c6d801776"
 SYNC_SCOPE = "https://identity.mozilla.com/apps/oldsync"
@@ -51,7 +58,7 @@ def wait_for_code(email, timeout=120):
     raise AssertionError(f"no verification email for {email}")
 
 
-def authorize(session, full=False, offline=False):
+def authorize(session, full=False, offline=False, scope=SYNC_SCOPE):
     """OAuth access token for Sync, requested like Firefox 154+ does.
 
     FxA is moving from Hawk to Bearer tokens (FXA-9392): /oauth/authorization
@@ -64,7 +71,7 @@ def authorize(session, full=False, offline=False):
     state = uuid.uuid4().hex
     res = requests.post(
         f"{AUTH}/v1/oauth/authorization",
-        json={"client_id": FIREFOX_CLIENT_ID, "scope": SYNC_SCOPE, "state": state, **challenge,
+        json={"client_id": FIREFOX_CLIENT_ID, "scope": scope, "state": state, **challenge,
               **({"access_type": "offline"} if offline else {})},
         headers={"Authorization": f"Bearer fxs_{token_id}"},
         timeout=30,
@@ -122,7 +129,7 @@ def test_client_configuration():
     conf = requests.get(f"{CONTENT}/.well-known/fxa-client-configuration", timeout=30).json()
     assert conf["auth_server_base_url"].rstrip("/") == AUTH
     assert conf["oauth_server_base_url"].rstrip("/") == AUTH
-    assert conf["profile_server_base_url"].rstrip("/") == os.environ["FXA_PROFILE_URL"].rstrip("/")
+    assert conf["profile_server_base_url"].rstrip("/") == PROFILE
     if os.environ.get("FXA_PAIRING_URL"):
         assert conf["pairing_server_base_uri"].rstrip("/") == os.environ["FXA_PAIRING_URL"].rstrip("/")
     assert conf["sync_tokenserver_base_url"].rstrip("/") == SYNC
@@ -177,6 +184,43 @@ def test_second_device_sign_in(account):
     assert token["uid"] == account["uid"]
     stored = storage(token, "GET", "/storage/bookmarks").json()
     assert sorted(stored) == ["bookmark000", "bookmark001", "bookmark002"]
+
+
+def png_image():
+    """A 16x16 PNG, as an upload from the settings page."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+    rows = b"".join(b"\0" + bytes([40, 120 + 8 * y, 200]) * 16 for y in range(16))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def test_uploaded_avatar_stays(account):
+    # the settings page uploads a picture, Firefox loads the profile again (issue #31): the
+    # uploads are served from FXA_PROFILE_URL/img/, under the profile server's PUBLIC_URL,
+    # and upstream's profile server takes any avatar under PUBLIC_URL for a letter avatar
+    # (a monogram, PUBLIC_URL/v1/avatar/<initial>): it selects a monogram instead and deletes
+    # the upload's row; the file stays. Fixed by upstream-patches.yml's fxa-profile-monogram-prefix
+    token = authorize(account["session"], scope="profile profile:write")
+    auth = {"Authorization": f"Bearer {token}"}
+    res = requests.post(f"{PROFILE}/v1/avatar/upload", data=png_image(), headers={**auth, "Content-Type": "image/png"}, timeout=60)
+    assert res.status_code == 201, res.text
+    uploaded = res.json()
+    assert uploaded["url"] == f"{PROFILE}/img/a/{uploaded['id']}", uploaded
+    loads = [requests.get(f"{PROFILE}/v1/profile", headers=auth, timeout=30) for _ in range(2)]
+    assert [r.status_code for r in loads] == [200, 200], [r.text for r in loads]
+    selected = requests.get(f"{PROFILE}/v1/avatar", headers=auth, timeout=30).json()
+    got = [r.json()["avatar"] for r in loads] + [selected["avatar"]]
+    if os.environ.get("FXA_AVATAR_FIX") == "1":
+        assert got == [uploaded["url"]] * 3 and selected["id"] == uploaded["id"], (uploaded, got)
+    else:
+        monogram = f"{PROFILE}/v1/avatar/{EMAIL[0]}"
+        assert got == [monogram] * 3, (
+            "upstream's bug is gone: this accounts image keeps the uploaded picture, set "
+            "FXA_AVATAR_FIX_PR in tests/fxa_fix.sh (or config/fxa/fixed-in)", uploaded, got)
+    # the file stays on the volume either way
+    image = requests.get(uploaded["url"], timeout=30)
+    assert image.status_code == 200 and image.content[:8] == b"\x89PNG\r\n\x1a\n", image.status_code
 
 
 def b64url(data):

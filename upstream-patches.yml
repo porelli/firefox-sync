@@ -172,3 +172,25 @@
     say the release instead of "our accounts images carry mozilla/fxa#22141" (Mozilla's images
     from that release on have it too), and drop "Our accounts images carry mozilla/fxa#22141"
     from compose/fxa.yml's comment (keep the OIDC_AUTH_* settings). Remove the ports directory.
+
+# It applies to v1.350.0 as it is (no port). After the merge that pins it, release by tag or by
+# the weekly run, not by hand, until the fxa-mono run of that commit has passed: the CHANGELOG
+# says our images carry the fix before the published image does.
+- id: fxa-profile-monogram-prefix
+  repo: mozilla/fxa
+  pr: 22129
+  head_repo: porelli/fxa
+  base: b0558ab9afd2492ddfd17ae9574565d77b3cb064
+  sha: 4147cf3e649d13e146a70b5cbad83732d7ab17de
+  component: fxa-mono
+  why: >-
+    fix(profile-server, settings): tell monograms apart by their full prefix. The profile server
+    takes any avatar under its PUBLIC_URL for a letter avatar, and the stack serves the
+    uploaded pictures from FXA_PROFILE_URL/img/, under it: the next profile load replaced an
+    uploaded picture with the letter avatar and deleted its row (issue #31). The settings
+    page had the same prefix check and showed an uploaded picture as the letter avatar.
+  when_released: >-
+    Add the line "mozilla/fxa#22129 <that release>" to config/fxa/fixed-in, and in
+    docs/accounts.md#profile-pictures and docs/troubleshooting.md name that release
+    where they say "Mozilla's releases up to v1.350.0 at least". Remove check_avatar_fix
+    (tests/check_docs_coverage.py) and its test.
