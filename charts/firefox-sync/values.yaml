@@ -99,7 +99,9 @@ fxa:
     # Register the redirect URI <fxa.contentUrl>/post_verify/third_party_auth/callback?provider=oidc
     oidc:
       enabled: false
-      # the button's name, e.g. Example SSO (empty: "single sign-on")
+      # the provider's name, e.g. Example SSO: on the button, in the linked accounts settings, in the
+      # "New account linked" email and on "Create password to sync" (empty: "single sign-on",
+      # "OpenID Connect" in the email); plain text, without < > & "
       name: ""
       # https, exactly as in its id_tokens; the token endpoint and keys come from its discovery
       issuer: ""
