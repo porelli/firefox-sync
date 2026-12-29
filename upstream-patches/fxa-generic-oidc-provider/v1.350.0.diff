@@ -4420,7 +4420,7 @@ index 08033dd0cf..4a3441255d 100644
    passwordCreationReason: 'otp',
  });
 diff --git a/packages/fxa-settings/src/pages/PostVerify/SetPassword/index.test.tsx b/packages/fxa-settings/src/pages/PostVerify/SetPassword/index.test.tsx
-index 57d1b1f6d2..5a0ef61620 100644
+index 57d1b1f6d2..860d0a3b69 100644
 --- a/packages/fxa-settings/src/pages/PostVerify/SetPassword/index.test.tsx
 +++ b/packages/fxa-settings/src/pages/PostVerify/SetPassword/index.test.tsx
 @@ -3,6 +3,7 @@
@@ -4431,7 +4431,7 @@ index 57d1b1f6d2..5a0ef61620 100644
  import { createMockIntegration, Subject } from './mocks';
  import { screen, waitFor } from '@testing-library/react';
  import userEvent from '@testing-library/user-event';
-@@ -115,6 +116,133 @@ describe('SetPassword page', () => {
+@@ -115,6 +116,134 @@ describe('SetPassword page', () => {
      ).toBeInTheDocument();
    });
  
@@ -4455,9 +4455,10 @@ index 57d1b1f6d2..5a0ef61620 100644
 +      expect(container.querySelector('#set-password-info-v2')).toBeNull();
 +    });
 +
-+    // Only the JSX fallback, where React escapes the name. Markup is kept out
-+    // of the name by the content server's startup check that
-+    // oidcAuthConfig.name (OIDC_AUTH_NAME) is plain text.
++    // Only the JSX fallback, where React escapes the name. When the provider
++    // is enabled, the content server's startup check also refuses a name
++    // (oidcAuthConfig.name, OIDC_AUTH_NAME) that isn't plain text; the name is
++    // escaped either way.
 +    it('renders a markup-like name as plain text in the fallback copy', () => {
 +      const name = '<b>Example</b> SSO';
 +      const { container } = renderWithLocalizationProvider(
@@ -4656,22 +4657,21 @@ index 520ec2abc2..a995040efb 100644
        />
      </MemoryRouter>
 diff --git a/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.test.tsx b/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.test.tsx
-index 468e51fd19..ea1436f0f2 100644
+index 468e51fd19..dea3f865ef 100644
 --- a/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.test.tsx
 +++ b/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.test.tsx
-@@ -23,6 +23,11 @@ import { mockUseFxAStatus } from '../../../lib/hooks/useFxAStatus/mocks';
+@@ -23,6 +23,10 @@ import { mockUseFxAStatus } from '../../../lib/hooks/useFxAStatus/mocks';
  import { MOCK_EMAIL, MOCK_SESSION_TOKEN } from '../../mocks';
  import { MemoryRouter } from 'react-router';
  import { GenericData } from '../../../lib/model-data';
 +import {
 +  THIRD_PARTY_AUTH_CODE_VERIFIER_KEY,
 +  THIRD_PARTY_AUTH_NONCE_KEY,
-+  thirdPartyAuthSessionMarker,
 +} from '../../../models/integrations/third-party-auth-callback-integration';
  
  jest.mock('../../../models', () => {
    const mockAuthClient = {
-@@ -47,6 +52,14 @@ jest.mock('react-router', () => ({
+@@ -47,6 +51,14 @@ jest.mock('react-router', () => ({
    },
  }));
  
@@ -4686,7 +4686,7 @@ index 468e51fd19..ea1436f0f2 100644
  function mockCurrentAccount(
    storedAccount = {
      uid: '123',
-@@ -87,14 +100,20 @@ jest.mock('../../../lib/hooks/useNavigateWithQuery', () => ({
+@@ -87,14 +99,20 @@ jest.mock('../../../lib/hooks/useNavigateWithQuery', () => ({
  
  function mockThirdPartyAuthCallbackIntegration({
    error,
@@ -4710,7 +4710,7 @@ index 468e51fd19..ea1436f0f2 100644
        ),
      })
    );
-@@ -192,6 +211,9 @@ describe('ThirdPartyAuthCallback component', () => {
+@@ -192,6 +210,9 @@ describe('ThirdPartyAuthCallback component', () => {
      );
      mockNavigateWithQuery.mockClear();
      mockCurrentAccount();
@@ -4720,7 +4720,7 @@ index 468e51fd19..ea1436f0f2 100644
    });
  
    afterEach(() => {
-@@ -237,13 +259,171 @@ describe('ThirdPartyAuthCallback component', () => {
+@@ -237,13 +258,171 @@ describe('ThirdPartyAuthCallback component', () => {
            utmCampaign: 'testo',
            flowId: 'aaaa',
            flowBeginTime: 1734112296000,
@@ -4740,7 +4740,7 @@ index 468e51fd19..ea1436f0f2 100644
 +    // The set-password page reads it to name the provider
 +    expect(storedThirdPartyAuth()).toEqual({
 +      provider: 'google',
-+      session: thirdPartyAuthSessionMarker('sessionToken'),
++      session: 'sessionT',
 +    });
 +  });
 +
@@ -4803,7 +4803,7 @@ index 468e51fd19..ea1436f0f2 100644
 +      await waitFor(() => {
 +        expect(storedThirdPartyAuth()).toEqual({
 +          provider: 'oidc',
-+          session: thirdPartyAuthSessionMarker('sessionToken'),
++          session: 'sessionT',
 +        });
 +      });
 +    });
