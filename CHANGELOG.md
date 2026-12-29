@@ -8,16 +8,22 @@ What changed for those who run firefox-sync. A release gets the entries of Unrel
 
 ### Added
 
-- Self-hosted accounts: sign-in with your own OpenID Connect provider (Keycloak, Authentik and the like), a "Continue with" button with its name on the accounts pages. Off by default: turn it on with `FXA_SSO_OIDC_ENABLED=true` and the provider's `FXA_SSO_OIDC_*` settings (Helm: `fxa.sso.oidc`), and register `<FXA_CONTENT_URL>/post_verify/third_party_auth/callback?provider=oidc` at the provider. Accounts are linked by the email the provider says is verified, so read the warning first: the provider must mark an email verified only when the user owns it. Our accounts images carry the upstream patch [mozilla/fxa#22141](https://github.com/mozilla/fxa/pull/22141); Mozilla's own images don't have it. See [Your own OpenID Connect provider](docs/accounts.md#your-own-openid-connect-provider).
-
 ### Changed
+
+### Fixed
+
+### Security
+
+## v2026.12.29 — 2026-12-29
+
+### Added
+
+- Self-hosted accounts: sign-in with your own OpenID Connect provider (Keycloak, Authentik and the like), a "Continue with" button with its name on the accounts pages. Off by default: turn it on with `FXA_SSO_OIDC_ENABLED=true` and the provider's `FXA_SSO_OIDC_*` settings (Helm: `fxa.sso.oidc`), and register `<FXA_CONTENT_URL>/post_verify/third_party_auth/callback?provider=oidc` at the provider. Accounts are linked by the email the provider says is verified, so read the warning first: the provider must mark an email verified only when the user owns it. Our accounts images carry the upstream patch [mozilla/fxa#22141](https://github.com/mozilla/fxa/pull/22141); Mozilla's own images don't have it. See [Your own OpenID Connect provider](docs/accounts.md#your-own-openid-connect-provider).
 
 ### Fixed
 
 - Self-hosted accounts: the "Continue with Google" and "Continue with Apple" buttons, which can't work self-hosted, are gone from the accounts pages. Our accounts images now carry the upstream fix [mozilla/fxa#22130](https://github.com/mozilla/fxa/pull/22130), so the pages follow the `GOOGLE_AUTH_ENABLED=false` and `APPLE_AUTH_ENABLED=false` the stack sets since v2026.12.21; nothing to change in `.env`. Mozilla's own images still show them. See [The buttons](docs/accounts.md#the-buttons).
 - Self-hosted accounts: a profile picture uploaded on the account settings page no longer goes back to the letter avatar a few seconds later (#31). Upstream's profile server took every avatar whose address starts with `FXA_PROFILE_URL` for a letter avatar, and the stack serves the uploaded pictures from `FXA_PROFILE_URL/img/`: the next profile load selected a letter avatar instead and deleted the picture's row from the database, in every release before this one, with Mozilla's accounts images too, in compose, the Quadlets and the chart. Our accounts images now carry the upstream fix, [mozilla/fxa#22129](https://github.com/mozilla/fxa/pull/22129); nothing to change in `.env`. Mozilla's own images get it from the release that `config/fxa/fixed-in` names. The pictures' files were kept in the `fxa-profile-images` volume: upload a picture again, or give an account back the one it had. On MySQL, the database's binary log names the account of each deleted picture for 30 days: [db/mysql/repair/avatar-owners.sh](db/mysql/repair/avatar-owners.sh) lists them as uids, and fails, saying why, when it can't use the log. [db/mysql/repair/avatar-restore.sh](db/mysql/repair/avatar-restore.sh) `--emails` shows the verified emails of those uids, and `--uid --id --base` puts a picture back; it takes only uids and ids of 32 hex characters, and changes nothing for an unknown account, a wrong `FXA_PROFILE_URL`, a letter avatar or a picture another account has. See [Troubleshooting](docs/troubleshooting.md#a-profile-picture-goes-back-to-the-letter-avatar) and [Profile pictures](docs/accounts.md#profile-pictures).
-
-### Security
 
 ## v2026.12.28 — 2026-12-28
 
