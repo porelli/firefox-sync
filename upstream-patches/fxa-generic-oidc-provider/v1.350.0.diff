@@ -3186,109 +3186,6 @@ index 181fa12a6c..55173dc755 100644
              }}
            />
          )}
-diff --git a/packages/fxa-settings/src/components/App/index.test.tsx b/packages/fxa-settings/src/components/App/index.test.tsx
-index b76f80fc7d..0f2c144f9f 100644
---- a/packages/fxa-settings/src/components/App/index.test.tsx
-+++ b/packages/fxa-settings/src/components/App/index.test.tsx
-@@ -957,6 +957,80 @@ describe('SettingsRoutes', () => {
-     expect(screen.getByTestId('settings-profile')).toBeInTheDocument();
-   });
- 
-+  describe("the stored account's third-party provider", () => {
-+    const UID = '0123456789abcdef0123456789abcdef';
-+    function storedAccount() {
-+      return JSON.parse(
-+        window.localStorage.getItem('__fxa_storage.accounts') || '{}'
-+      )[UID];
-+    }
-+    async function restoreFromBrowser(sessionToken: string) {
-+      window.localStorage.setItem(
-+        '__fxa_storage.accounts',
-+        JSON.stringify({
-+          [UID]: {
-+            uid: UID,
-+            email: 'test@mozilla.com',
-+            sessionToken: 'stored-token',
-+            thirdPartyAuthProvider: 'oidc',
-+          },
-+        })
-+      );
-+      (isProbablyFirefox as jest.Mock).mockReturnValueOnce(true);
-+      (useIntegration as jest.Mock).mockReturnValue({
-+        isSync: () => true,
-+        isDesktopSync: () => false,
-+        isFirefoxClientServiceRelay: () => false,
-+        isFirefoxDesktopClient: () => true,
-+        getCmsInfo: jest.fn(),
-+        isFirefoxMobileClient: () => false,
-+        getLegalTerms: jest.fn(),
-+        data: { context: {} },
-+      });
-+      (firefox.requestSignedInUser as jest.Mock).mockResolvedValueOnce({
-+        email: 'test@mozilla.com',
-+        uid: UID,
-+        sessionToken,
-+        verified: true,
-+      });
-+      (useSession as jest.Mock).mockReturnValue({
-+        isValid: () => true,
-+        isSessionVerified: () => Promise.resolve(true),
-+      });
-+      renderWithRouter(
-+        <AppContext.Provider
-+          value={{
-+            ...mockAppContext({
-+              account: { ...MOCK_ACCOUNT } as unknown as Account,
-+            }),
-+            ...createAppContext(),
-+          }}
-+        >
-+          <App flowQueryParams={updatedFlowQueryParams} />
-+        </AppContext.Provider>,
-+        { route: '/' }
-+      );
-+      await waitFor(() => {
-+        expect(storedAccount().sessionToken).toBe(sessionToken);
-+      });
-+    }
-+
-+    afterEach(() => {
-+      window.localStorage.clear();
-+    });
-+
-+    it("drops it when the browser's session replaces the stored one", async () => {
-+      await restoreFromBrowser('browser-token');
-+      expect(storedAccount().email).toBe('test@mozilla.com');
-+      expect(storedAccount()).not.toHaveProperty('thirdPartyAuthProvider');
-+    });
-+
-+    it('keeps it when the browser holds the same session', async () => {
-+      await restoreFromBrowser('stored-token');
-+      expect(storedAccount().thirdPartyAuthProvider).toBe('oidc');
-+    });
-+  });
-+
-   it('does not redirect if isSignedIn is true', async () => {
-     (useLocalSignedInQueryState as jest.Mock).mockReturnValue({
-       data: { isSignedIn: true },
-diff --git a/packages/fxa-settings/src/components/App/index.tsx b/packages/fxa-settings/src/components/App/index.tsx
-index e56d4e596b..381ec94a62 100644
---- a/packages/fxa-settings/src/components/App/index.tsx
-+++ b/packages/fxa-settings/src/components/App/index.tsx
-@@ -332,10 +332,12 @@ export const App = ({ flowQueryParams }: { flowQueryParams: QueryParams }) => {
-             setBrowserHasSyncKey(userFromBrowser.hasSyncKey);
-             const cachedUser = getAccountByUid(userFromBrowser.uid);
-             // Refresh the token without switching the "current" account.
-+            // persistAccount merges the rest of the stored record, and drops
-+            // its third-party provider when the token is another session's.
-             persistAccount(
-               cachedUser
-                 ? {
--                    ...cachedUser,
-+                    uid: cachedUser.uid,
-                     sessionToken: userFromBrowser.sessionToken,
-                   }
-                 : userFromBrowser
 diff --git a/packages/fxa-settings/src/components/Settings/LinkedAccounts/LinkedAccount.tsx b/packages/fxa-settings/src/components/Settings/LinkedAccounts/LinkedAccount.tsx
 index c2c4c20de9..152ee53f90 100644
 --- a/packages/fxa-settings/src/components/Settings/LinkedAccounts/LinkedAccount.tsx
@@ -4122,110 +4019,8 @@ index 4453e3fa21..f491f05748 100644
      brandMessagingMode: 'prelaunch',
      glean: {
        enabled: false,
-diff --git a/packages/fxa-settings/src/lib/storage-utils.test.ts b/packages/fxa-settings/src/lib/storage-utils.test.ts
-index 4632ece46b..6c65090f13 100644
---- a/packages/fxa-settings/src/lib/storage-utils.test.ts
-+++ b/packages/fxa-settings/src/lib/storage-utils.test.ts
-@@ -3,13 +3,15 @@
-  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
- 
- import { waitFor } from '@testing-library/react';
--import { storeAccountData } from './storage-utils';
-+import { AUTH_PROVIDER } from 'fxa-auth-client/browser';
-+import { persistAccount, storeAccountData } from './storage-utils';
- import firefox from './channels/firefox';
- import { Constants } from './constants';
- 
- const mockSessionDestroy = jest.fn();
- jest.mock('fxa-auth-client/browser', () => ({
-   __esModule: true,
-+  ...jest.requireActual('fxa-auth-client/browser'),
-   default: jest.fn(() => ({ sessionDestroy: mockSessionDestroy })),
- }));
- 
-@@ -113,4 +115,80 @@ describe('storeAccountData', () => {
-     );
-     expect(accounts[UID].sessionToken).toBe(NEW_TOKEN);
-   });
-+
-+  describe('thirdPartyAuthProvider', () => {
-+    function stored() {
-+      const accounts = JSON.parse(
-+        window.localStorage.getItem('__fxa_storage.accounts') || '{}'
-+      );
-+      return accounts[UID];
-+    }
-+    function storedProvider() {
-+      return stored().thirdPartyAuthProvider;
-+    }
-+    function thirdPartySignIn(sessionToken: string) {
-+      storeAccountData({
-+        uid: UID,
-+        email: 'user@example.com',
-+        sessionToken,
-+        thirdPartyAuthProvider: AUTH_PROVIDER.OIDC,
-+      });
-+    }
-+
-+    it('stores the provider of a third-party sign-in', () => {
-+      thirdPartySignIn(NEW_TOKEN);
-+      expect(storedProvider()).toBe('oidc');
-+    });
-+
-+    it('keeps it for a later step of the same session', () => {
-+      thirdPartySignIn(NEW_TOKEN);
-+      signIn(NEW_TOKEN);
-+      expect(storedProvider()).toBe('oidc');
-+    });
-+
-+    it('clears it when another sign-in makes a new session', () => {
-+      thirdPartySignIn(NEW_TOKEN);
-+      signIn('newer-token');
-+      expect(storedProvider()).toBeUndefined();
-+    });
-+
-+    it('stores it on a first sign-in, with no record before', () => {
-+      window.localStorage.clear();
-+      thirdPartySignIn(NEW_TOKEN);
-+      expect(stored()).toMatchObject({
-+        sessionToken: NEW_TOKEN,
-+        thirdPartyAuthProvider: 'oidc',
-+      });
-+    });
-+
-+    it('keeps it when a write has no session token', () => {
-+      thirdPartySignIn(NEW_TOKEN);
-+      storeAccountData({ uid: UID, verified: true });
-+      expect(storedProvider()).toBe('oidc');
-+    });
-+
-+    describe('persistAccount', () => {
-+      it('drops it when a token refresh brings another session', () => {
-+        thirdPartySignIn(NEW_TOKEN);
-+        persistAccount({ uid: UID, sessionToken: 'browser-token' });
-+        expect(stored()).toMatchObject({
-+          email: 'user@example.com',
-+          sessionToken: 'browser-token',
-+        });
-+        expect(stored()).not.toHaveProperty('thirdPartyAuthProvider');
-+      });
-+
-+      it('keeps it when the token is the same session', () => {
-+        thirdPartySignIn(NEW_TOKEN);
-+        persistAccount({ uid: UID, sessionToken: NEW_TOKEN });
-+        expect(storedProvider()).toBe('oidc');
-+      });
-+
-+      it('keeps it for a write without a session token', () => {
-+        thirdPartySignIn(NEW_TOKEN);
-+        persistAccount({ uid: UID, permissions: {} });
-+        expect(storedProvider()).toBe('oidc');
-+      });
-+    });
-+  });
- });
 diff --git a/packages/fxa-settings/src/lib/storage-utils.ts b/packages/fxa-settings/src/lib/storage-utils.ts
-index dcf6cc9f5e..a5bd5309e6 100644
+index dcf6cc9f5e..ab88dde14f 100644
 --- a/packages/fxa-settings/src/lib/storage-utils.ts
 +++ b/packages/fxa-settings/src/lib/storage-utils.ts
 @@ -2,7 +2,7 @@
@@ -4237,64 +4032,21 @@ index dcf6cc9f5e..a5bd5309e6 100644
  import Storage from './storage';
  import { dispatchStorageEvent } from './account-storage';
  import firefox from './channels/firefox';
-@@ -64,12 +64,28 @@ export interface StoredAccountData {
+@@ -64,6 +64,14 @@ export interface StoredAccountData {
    alertText?: string;
    displayName?: string;
    hasPassword?: boolean;
 +  /**
-+   * The provider of the third-party sign-in that made this session, for the
-+   * set-password page's copy. `persistAccount` drops it when a write brings
-+   * another session token without setting it, and the set-password page
-+   * removes it once the password is created. Creating a password in
-+   * Settings doesn't clear it; that page doesn't read it.
++   * The provider of the third-party sign-in that made a session, for the
++   * set-password page's copy. `session` is the first 8 characters of that
++   * session's token, not the token: enough to tell it from a later
++   * session's, and harmless if it outlives the session. A new session leaves
++   * it stale, so it needs no clearing.
 +   */
-+  thirdPartyAuthProvider?: AUTH_PROVIDER;
++  thirdPartyAuth?: { provider: AUTH_PROVIDER; session: string };
    /** Profile scopes shown, by client id then scope. Shared with Backbone. */
    permissions?: Record<string, Record<string, boolean>>;
    /** Legacy form of `permissions`, still read for accounts that hold it. */
-   grantedPermissions?: Record<string, string[]>;
- }
- 
-+// Whether the write brings a session token other than the stored one.
-+function isNewSession(
-+  storedToken: hexstring | undefined,
-+  accountData: StoredAccountData
-+) {
-+  return !!accountData.sessionToken && accountData.sessionToken !== storedToken;
-+}
-+
- /**
-  * Persists account data to localStorage.
-  * Merges with existing account data to preserve fields not being updated.
-@@ -82,6 +98,12 @@ export function persistAccount(accountData: StoredAccountData) {
-   const existingAccount = accounts[uid] || {};
-   accounts[uid] = {
-     ...existingAccount,
-+    // A new session is a new sign-in: the provider of an earlier third-party
-+    // one no longer applies unless this write sets it. A step of the same
-+    // sign-in (e.g. its TOTP code) keeps the session and the provider.
-+    ...(isNewSession(existingAccount.sessionToken, accountData) && {
-+      thirdPartyAuthProvider: undefined,
-+    }),
-     ...accountData,
-   };
- 
-@@ -116,13 +138,10 @@ export function setCurrentAccount(uid: string) {
- export function storeAccountData(accountData: StoredAccountData) {
-   const replacedToken = (localStorage().get('accounts') || {})[accountData.uid]
-     ?.sessionToken;
-+  const newSession = isNewSession(replacedToken, accountData);
-   persistAccount(accountData);
-   setCurrentAccount(accountData.uid);
--  if (
--    replacedToken &&
--    accountData.sessionToken &&
--    replacedToken !== accountData.sessionToken
--  ) {
-+  if (replacedToken && newSession) {
-     destroyReplacedSession(replacedToken);
-   }
- }
 diff --git a/packages/fxa-settings/src/lib/types.ts b/packages/fxa-settings/src/lib/types.ts
 index a2b739cff7..a8e849c6f1 100644
 --- a/packages/fxa-settings/src/lib/types.ts
@@ -4400,10 +4152,10 @@ index 8ed5ff6a3c..920d536226 100644
      const error = model.getError();
      expect(error).toBe('access_denied');
 diff --git a/packages/fxa-settings/src/models/integrations/third-party-auth-callback-integration.ts b/packages/fxa-settings/src/models/integrations/third-party-auth-callback-integration.ts
-index 606716399a..55a63d5d62 100644
+index 606716399a..ae26c0c407 100644
 --- a/packages/fxa-settings/src/models/integrations/third-party-auth-callback-integration.ts
 +++ b/packages/fxa-settings/src/models/integrations/third-party-auth-callback-integration.ts
-@@ -12,6 +12,11 @@ import {
+@@ -12,6 +12,16 @@ import {
    IntegrationType,
  } from './integration';
  
@@ -4412,10 +4164,15 @@ index 606716399a..55a63d5d62 100644
 +export const THIRD_PARTY_AUTH_NONCE_KEY = 'thirdPartyAuthNonce';
 +export const THIRD_PARTY_AUTH_CODE_VERIFIER_KEY = 'thirdPartyAuthCodeVerifier';
 +
++// Ties the stored third-party provider to the session it was issued for
++export function thirdPartyAuthSessionMarker(sessionToken: string) {
++  return sessionToken.slice(0, 8);
++}
++
  export function isThirdPartyAuthCallbackIntegration(
    integration: null | Integration
  ): integration is ThirdPartyAuthCallbackIntegration {
-@@ -47,22 +52,34 @@ export class ThirdPartyAuthCallbackIntegration extends GenericIntegration<
+@@ -47,22 +57,34 @@ export class ThirdPartyAuthCallbackIntegration extends GenericIntegration<
      let provider: AUTH_PROVIDER;
      if (providerFromParams === 'apple') {
        provider = AUTH_PROVIDER.APPLE;
@@ -4445,76 +4202,18 @@ index 606716399a..55a63d5d62 100644
 +    url.searchParams.delete('tpaNonce');
 +    return url.search;
 +  }
- 
--    return '';
++
 +  getStateNonce() {
 +    return this.getStateUrl()?.searchParams.get('tpaNonce') ?? undefined;
 +  }
-+
+ 
+-    return '';
 +  private getStateUrl() {
 +    const state = this.data.state;
 +    return state ? new URL(decodeURIComponent(state)) : undefined;
    }
  
    getError() {
-diff --git a/packages/fxa-settings/src/pages/Index/container.test.tsx b/packages/fxa-settings/src/pages/Index/container.test.tsx
-index e7dd409bfd..c74c57c633 100644
---- a/packages/fxa-settings/src/pages/Index/container.test.tsx
-+++ b/packages/fxa-settings/src/pages/Index/container.test.tsx
-@@ -861,6 +861,53 @@ describe('IndexContainer', () => {
-       });
-     });
- 
-+    it("drops a stored third-party provider when the browser's session is another one", async () => {
-+      const uid = '0123456789abcdef0123456789abcdef';
-+      window.localStorage.setItem(
-+        '__fxa_storage.accounts',
-+        JSON.stringify({
-+          [uid]: {
-+            uid,
-+            sessionToken: 'stored-token',
-+            thirdPartyAuthProvider: 'oidc',
-+          },
-+        })
-+      );
-+      (storageUtils.persistAccount as jest.Mock).mockImplementation(
-+        jest.requireActual('../../lib/storage-utils').persistAccount
-+      );
-+      jest.spyOn(cache, 'currentAccount').mockReturnValue(undefined);
-+      jest.spyOn(cache, 'lastStoredAccount').mockReturnValue(undefined);
-+      (firefox.requestSignedInUser as jest.Mock).mockResolvedValue({
-+        uid,
-+        email: 'browser@example.com',
-+        sessionToken: 'trusted-token',
-+        verified: true,
-+      });
-+
-+      renderWithLocalizationProvider(
-+        <MemoryRouter>
-+          <IndexContainer
-+            {...{
-+              integration,
-+              serviceName: MozServices.Default,
-+              useFxAStatusResult: mockUseFxAStatusResult,
-+            }}
-+          />
-+        </MemoryRouter>
-+      );
-+
-+      await waitFor(() => {
-+        expect(storageUtils.persistAccount).toHaveBeenCalled();
-+      });
-+      const stored = JSON.parse(
-+        window.localStorage.getItem('__fxa_storage.accounts') || '{}'
-+      )[uid];
-+      expect(stored.sessionToken).toBe('trusted-token');
-+      expect(stored).not.toHaveProperty('thirdPartyAuthProvider');
-+      window.localStorage.clear();
-+    });
-+
-     it('does not query the browser when localStorage already has an account', async () => {
-       jest.spyOn(cache, 'currentAccount').mockReturnValue({
-         uid: 'cacheduid',
 diff --git a/packages/fxa-settings/src/pages/Index/index.tsx b/packages/fxa-settings/src/pages/Index/index.tsx
 index 8b02cc06ef..f408cba452 100644
 --- a/packages/fxa-settings/src/pages/Index/index.tsx
@@ -4528,26 +4227,19 @@ index 8b02cc06ef..f408cba452 100644
          viewName="index"
          flowQueryParams={flowQueryParams}
 diff --git a/packages/fxa-settings/src/pages/PostVerify/SetPassword/container.test.tsx b/packages/fxa-settings/src/pages/PostVerify/SetPassword/container.test.tsx
-index c92a78c796..bd11f1f088 100644
+index c92a78c796..a69082c57f 100644
 --- a/packages/fxa-settings/src/pages/PostVerify/SetPassword/container.test.tsx
 +++ b/packages/fxa-settings/src/pages/PostVerify/SetPassword/container.test.tsx
-@@ -7,7 +7,7 @@ import * as CacheModule from '../../../lib/cache';
+@@ -7,7 +7,8 @@ import * as CacheModule from '../../../lib/cache';
  import * as SetPasswordModule from '.';
  import { StoredAccountData } from '../../../lib/storage-utils';
  
 -import AuthClient from 'fxa-auth-client/browser';
 +import AuthClient, { AUTH_PROVIDER } from 'fxa-auth-client/browser';
++import { thirdPartyAuthSessionMarker } from '../../../models/integrations/third-party-auth-callback-integration';
  import {
    MOCK_AUTH_PW,
    MOCK_EMAIL,
-@@ -22,6 +22,7 @@ import {
- } from '../../mocks';
- import { SetPasswordProps } from './interfaces';
- import { MemoryRouter } from 'react-router';
-+import { useState } from 'react';
- import SetPasswordContainer from './container';
- import { renderWithLocalizationProvider } from 'fxa-react/lib/test-utils/localizationProvider';
- import { mockSensitiveDataClient as createMockSensitiveDataClient } from '../../../models/mocks';
 @@ -35,10 +36,12 @@ import firefox from '../../../lib/channels/firefox';
  import GleanMetrics from '../../../lib/glean';
  import { mockUseFxAStatus } from '../../../lib/hooks/useFxAStatus/mocks';
@@ -4569,44 +4261,7 @@ index c92a78c796..bd11f1f088 100644
    (useOAuthKeysCheck as jest.Mock).mockImplementation(() => ({
      oAuthKeysCheckError: null,
    }));
-@@ -166,17 +170,25 @@ function render(
-   }: { supportsKeysOptionalLogin?: boolean } = {}
- ) {
-   const useFxAStatusResult = mockUseFxAStatus({ supportsKeysOptionalLogin });
--  renderWithLocalizationProvider(
--    <MemoryRouter>
--      <SetPasswordContainer
--        {...{
--          flowQueryParams: {},
--          integration,
--          useFxAStatusResult,
--        }}
--      />
--    </MemoryRouter>
--  );
-+  // Re-rendered in place by `rerender`, so the container keeps its state
-+  let bump = () => {};
-+  const Harness = () => {
-+    const [, setRenders] = useState(0);
-+    bump = () => setRenders((n) => n + 1);
-+    return (
-+      <MemoryRouter>
-+        <SetPasswordContainer
-+          {...{
-+            flowQueryParams: {},
-+            integration,
-+            useFxAStatusResult,
-+          }}
-+        />
-+      </MemoryRouter>
-+    );
-+  };
-+  renderWithLocalizationProvider(<Harness />);
-+  return { rerender: () => act(() => bump()) };
- }
- function mockSyncDesktopV3Integration() {
-   return {
-@@ -316,6 +328,160 @@ describe('SetPassword-container', () => {
+@@ -316,6 +320,91 @@ describe('SetPassword-container', () => {
      expect(SetPasswordModule.default).not.toHaveBeenCalled();
    });
  
@@ -4624,8 +4279,16 @@ index c92a78c796..bd11f1f088 100644
 +        oidcAuthConfig,
 +      });
 +    }
-+    function signedInWith(thirdPartyAuthProvider?: AUTH_PROVIDER) {
-+      mockCurrentAccount({ ...MOCK_STORED_ACCOUNT, thirdPartyAuthProvider });
++    // The record of a third-party sign-in, the session it was issued for
++    // given by its token
++    function signedInWith(provider: AUTH_PROVIDER, sessionToken: string) {
++      mockCurrentAccount({
++        ...MOCK_STORED_ACCOUNT,
++        thirdPartyAuth: {
++          provider,
++          session: thirdPartyAuthSessionMarker(sessionToken),
++        },
++      });
 +    }
 +    async function renderedOidcProvider() {
 +      render();
@@ -4638,137 +4301,60 @@ index c92a78c796..bd11f1f088 100644
 +    beforeEach(() => {
 +      mockConfig();
 +    });
-+    afterEach(() => {
-+      window.localStorage.clear();
-+    });
 +
 +    it('does not name the oidc provider without a record', async () => {
 +      expect(await renderedOidcProvider()).toBeUndefined();
 +    });
 +
-+    it("names the oidc provider the account's session came from", async () => {
-+      signedInWith(AUTH_PROVIDER.OIDC);
++    it('names the oidc provider that made the current session', async () => {
++      signedInWith(AUTH_PROVIDER.OIDC, MOCK_SESSION_TOKEN);
 +      expect(await renderedOidcProvider()).toEqual({ name: 'Example SSO' });
 +    });
 +
 +    it('passes an empty name when the oidc provider has none', async () => {
 +      mockConfig({ oidcAuthConfig: { ...OIDC_AUTH_CONFIG, name: ' ' } });
-+      signedInWith(AUTH_PROVIDER.OIDC);
++      signedInWith(AUTH_PROVIDER.OIDC, MOCK_SESSION_TOKEN);
 +      expect(await renderedOidcProvider()).toEqual({ name: '' });
 +    });
 +
-+    it.each([[AUTH_PROVIDER.GOOGLE], [AUTH_PROVIDER.APPLE]])(
-+      "does not name the oidc provider when the account's session came from %s",
-+      async (provider) => {
-+        signedInWith(provider);
-+        expect(await renderedOidcProvider()).toBeUndefined();
-+      }
-+    );
-+
-+    it('does not name the oidc provider when only its config is set up', async () => {
-+      const config = getDefault();
-+      (ModelsModule.useConfig as jest.Mock).mockReturnValue({
-+        ...config,
-+        googleAuthConfig: { ...config.googleAuthConfig, enabled: false },
-+        appleAuthConfig: { ...config.appleAuthConfig, enabled: false },
-+        oidcAuthConfig: OIDC_AUTH_CONFIG,
-+      });
++    it('does not name the oidc provider for a later session', async () => {
++      signedInWith(AUTH_PROVIDER.OIDC, 'f'.repeat(64));
 +      expect(await renderedOidcProvider()).toBeUndefined();
 +    });
 +
-+    it('keeps the copy after creating the password clears the record', async () => {
-+      const account = {
-+        ...MOCK_STORED_ACCOUNT,
-+        thirdPartyAuthProvider: AUTH_PROVIDER.OIDC,
-+      };
++    it("does not name it from another account's record", async () => {
++      // The current account is another one, without a record of its own
++      mockCurrentAccount({ ...MOCK_STORED_ACCOUNT, uid: 'f'.repeat(32) });
 +      window.localStorage.setItem(
 +        '__fxa_storage.accounts',
-+        JSON.stringify({ [MOCK_UID]: account })
++        JSON.stringify({
++          [MOCK_UID]: {
++            ...MOCK_STORED_ACCOUNT,
++            thirdPartyAuth: {
++              provider: AUTH_PROVIDER.OIDC,
++              session: thirdPartyAuthSessionMarker(MOCK_SESSION_TOKEN),
++            },
++          },
++        })
 +      );
-+      // The stored record as it is now, so the clear shows on a re-render
-+      jest
-+        .spyOn(CacheModule, 'currentAccount')
-+        .mockImplementation(
-+          () =>
-+            JSON.parse(
-+              window.localStorage.getItem('__fxa_storage.accounts') || '{}'
-+            )[MOCK_UID]
-+        );
-+      const { rerender } = render();
-+      await waitFor(() => {
-+        expect(currentSetPasswordProps?.oidcProvider).toEqual({
-+          name: 'Example SSO',
-+        });
-+      });
-+
-+      await act(async () => {
-+        await currentSetPasswordProps?.createPasswordHandler(MOCK_PASSWORD);
-+      });
-+      (SetPasswordModule.default as unknown as jest.Mock).mockClear();
-+      await rerender();
-+
-+      expect(SetPasswordModule.default).toHaveBeenCalled();
-+      expect(currentSetPasswordProps?.oidcProvider).toEqual({
-+        name: 'Example SSO',
-+      });
++      expect(await renderedOidcProvider()).toBeUndefined();
++      window.localStorage.clear();
 +    });
 +
-+    it('does not name the oidc provider once the current account changes', async () => {
-+      const other = {
-+        ...MOCK_STORED_ACCOUNT,
-+        uid: 'f'.repeat(32),
-+        hasPassword: false,
-+      };
-+      jest.spyOn(CacheModule, 'currentAccount').mockReturnValue({
-+        ...MOCK_STORED_ACCOUNT,
-+        thirdPartyAuthProvider: AUTH_PROVIDER.OIDC,
-+      });
-+      const { rerender } = render();
-+      await waitFor(() => {
-+        expect(currentSetPasswordProps?.oidcProvider).toEqual({
-+          name: 'Example SSO',
-+        });
-+      });
-+
-+      (CacheModule.currentAccount as jest.Mock).mockReturnValue(other);
-+      (SetPasswordModule.default as unknown as jest.Mock).mockClear();
-+      await rerender();
-+
-+      await waitFor(() => {
-+        expect(SetPasswordModule.default).toHaveBeenCalled();
-+      });
-+      expect(currentSetPasswordProps?.oidcProvider).toBeUndefined();
-+    });
-+
-+    it('clears the record once the password is created', async () => {
-+      const account = {
-+        ...MOCK_STORED_ACCOUNT,
-+        thirdPartyAuthProvider: AUTH_PROVIDER.OIDC,
-+      };
-+      window.localStorage.setItem(
-+        '__fxa_storage.accounts',
-+        JSON.stringify({ [MOCK_UID]: account })
-+      );
-+      mockCurrentAccount(account);
-+      expect(await renderedOidcProvider()).toEqual({ name: 'Example SSO' });
-+
-+      await act(async () => {
-+        await currentSetPasswordProps?.createPasswordHandler(MOCK_PASSWORD);
-+      });
-+
-+      const stored = JSON.parse(
-+        window.localStorage.getItem('__fxa_storage.accounts') || '{}'
-+      )[MOCK_UID];
-+      expect(stored.hasPassword).toBe(true);
-+      expect(stored).not.toHaveProperty('thirdPartyAuthProvider');
-+    });
++    it.each([[AUTH_PROVIDER.GOOGLE], [AUTH_PROVIDER.APPLE]])(
++      'does not name the oidc provider when %s made the session',
++      async (provider) => {
++        signedInWith(provider, MOCK_SESSION_TOKEN);
++        expect(await renderedOidcProvider()).toBeUndefined();
++      }
++    );
 +  });
 +
    // Firefox deep-links here, so unlike the cached sign-in path nothing has
    // verified the session yet, and /password/create needs a verified one.
    describe('session verification', () => {
 diff --git a/packages/fxa-settings/src/pages/PostVerify/SetPassword/container.tsx b/packages/fxa-settings/src/pages/PostVerify/SetPassword/container.tsx
-index 62787cb8e0..ab71b506a2 100644
+index 62787cb8e0..a47ff692ef 100644
 --- a/packages/fxa-settings/src/pages/PostVerify/SetPassword/container.tsx
 +++ b/packages/fxa-settings/src/pages/PostVerify/SetPassword/container.tsx
 @@ -8,7 +8,7 @@ import { currentAccount } from '../../../lib/cache';
@@ -4780,49 +4366,34 @@ index 62787cb8e0..ab71b506a2 100644
  import { useCallback, useEffect, useRef, useState } from 'react';
  import { CreatePasswordHandler, SetPasswordLocationState } from './interfaces';
  import { HandledError } from '../../../lib/error-utils';
-@@ -25,6 +25,7 @@ import GleanMetrics from '../../../lib/glean';
+@@ -25,6 +25,8 @@ import GleanMetrics from '../../../lib/glean';
  import { QueryParams } from '../../..';
  import { queryParamsToMetricsContext } from '../../../lib/metrics';
  import AppLayout from '../../../components/AppLayout';
 +import { AUTH_PROVIDER } from 'fxa-auth-client/browser';
++import { thirdPartyAuthSessionMarker } from '../../../models/integrations/third-party-auth-callback-integration';
  
  // Accounts that already have a password sign in instead; `origin` lets
  // /signin say the sign-in is for Sync setup.
-@@ -113,6 +114,19 @@ const SetPasswordContainer = ({
+@@ -113,6 +115,17 @@ const SetPasswordContainer = ({
      integration
    );
  
 +  const config = useConfig();
 +  // The copy names the oidc provider when the current account's session
-+  // came from signing in with it. Read once, since creating the password
-+  // clears the record, and kept only for that account.
-+  const [signedIn] = useState(() => ({
-+    uid,
-+    provider: storedLocalAccount?.thirdPartyAuthProvider,
-+  }));
++  // came from signing in with it.
++  const thirdPartyAuth = storedLocalAccount?.thirdPartyAuth;
 +  const oidcProvider =
-+    signedIn.uid === uid && signedIn.provider === AUTH_PROVIDER.OIDC
++    thirdPartyAuth?.provider === AUTH_PROVIDER.OIDC &&
++    !!sessionToken &&
++    thirdPartyAuth.session === thirdPartyAuthSessionMarker(sessionToken)
 +      ? { name: config.oidcAuthConfig?.name?.trim() || '' }
 +      : undefined;
 +
    const getKeyFetchToken = useCallback(
      async (authPW: string, email: string, sessionToken: string) => {
        // We must reauth for another `keyFetchToken` because it was used in
-@@ -154,7 +168,12 @@ const SetPasswordContainer = ({
-             email,
-             sessionToken
-           );
--          persistAccount({ uid, hasPassword: true });
-+          // The sign-in no longer needs the provider's copy
-+          persistAccount({
-+            uid,
-+            hasPassword: true,
-+            thirdPartyAuthProvider: undefined,
-+          });
- 
-           GleanMetrics.postVerifySetPassword.success({
-             event: { reason: gleanReason },
-@@ -354,6 +373,7 @@ const SetPasswordContainer = ({
+@@ -354,6 +367,7 @@ const SetPasswordContainer = ({
          integration,
          passwordCreationReason,
          gleanReason,
@@ -5104,36 +4675,37 @@ index 520ec2abc2..a995040efb 100644
        />
      </MemoryRouter>
 diff --git a/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.test.tsx b/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.test.tsx
-index 468e51fd19..770717129e 100644
+index 468e51fd19..ec1db75e8f 100644
 --- a/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.test.tsx
 +++ b/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.test.tsx
-@@ -23,6 +23,10 @@ import { mockUseFxAStatus } from '../../../lib/hooks/useFxAStatus/mocks';
+@@ -23,6 +23,11 @@ import { mockUseFxAStatus } from '../../../lib/hooks/useFxAStatus/mocks';
  import { MOCK_EMAIL, MOCK_SESSION_TOKEN } from '../../mocks';
  import { MemoryRouter } from 'react-router';
  import { GenericData } from '../../../lib/model-data';
 +import {
 +  THIRD_PARTY_AUTH_CODE_VERIFIER_KEY,
 +  THIRD_PARTY_AUTH_NONCE_KEY,
++  thirdPartyAuthSessionMarker,
 +} from '../../../models/integrations/third-party-auth-callback-integration';
  
  jest.mock('../../../models', () => {
    const mockAuthClient = {
-@@ -47,6 +51,14 @@ jest.mock('react-router', () => ({
+@@ -47,6 +52,14 @@ jest.mock('react-router', () => ({
    },
  }));
  
 +// The provider stored on the account record, for the set-password page
-+function storedProvider(uid = 'uid') {
++function storedThirdPartyAuth(uid = 'uid') {
 +  const accounts = JSON.parse(
 +    window.localStorage.getItem('__fxa_storage.accounts') || '{}'
 +  );
-+  return accounts[uid]?.thirdPartyAuthProvider;
++  return accounts[uid]?.thirdPartyAuth;
 +}
 +
  function mockCurrentAccount(
    storedAccount = {
      uid: '123',
-@@ -87,14 +99,20 @@ jest.mock('../../../lib/hooks/useNavigateWithQuery', () => ({
+@@ -87,14 +100,20 @@ jest.mock('../../../lib/hooks/useNavigateWithQuery', () => ({
  
  function mockThirdPartyAuthCallbackIntegration({
    error,
@@ -5157,7 +4729,7 @@ index 468e51fd19..770717129e 100644
        ),
      })
    );
-@@ -192,6 +210,9 @@ describe('ThirdPartyAuthCallback component', () => {
+@@ -192,6 +211,9 @@ describe('ThirdPartyAuthCallback component', () => {
      );
      mockNavigateWithQuery.mockClear();
      mockCurrentAccount();
@@ -5167,7 +4739,7 @@ index 468e51fd19..770717129e 100644
    });
  
    afterEach(() => {
-@@ -237,13 +258,190 @@ describe('ThirdPartyAuthCallback component', () => {
+@@ -237,13 +259,169 @@ describe('ThirdPartyAuthCallback component', () => {
            utmCampaign: 'testo',
            flowId: 'aaaa',
            flowBeginTime: 1734112296000,
@@ -5185,34 +4757,10 @@ index 468e51fd19..770717129e 100644
 +      );
 +    });
 +    // The set-password page reads it to name the provider
-+    expect(storedProvider()).toBe('google');
-+  });
-+
-+  it("replaces the provider of the account's earlier sign-in", async () => {
-+    window.localStorage.setItem(
-+      '__fxa_storage.accounts',
-+      JSON.stringify({
-+        uid: {
-+          uid: 'uid',
-+          sessionToken: 'sessionToken',
-+          thirdPartyAuthProvider: 'oidc',
-+        },
-+      })
-+    );
-+    (useAccount as jest.Mock).mockReturnValue({
-+      verifyAccountThirdParty: jest.fn().mockResolvedValue({
-+        uid: 'uid',
-+        sessionToken: 'sessionToken',
-+        providerUid: 'providerUid',
-+        email: 'email@example.com',
-+      }),
++    expect(storedThirdPartyAuth()).toEqual({
++      provider: 'google',
++      session: thirdPartyAuthSessionMarker('sessionToken'),
 +    });
-+    renderWith({ integration: mockThirdPartyAuthCallbackIntegration() });
-+
-+    await waitFor(() => {
-+      expect(hardNavigateSpy).toHaveBeenCalled();
-+    });
-+    expect(storedProvider()).toBe('google');
 +  });
 +
 +  it('does not record the provider when the code is not redeemed', async () => {
@@ -5224,7 +4772,7 @@ index 468e51fd19..770717129e 100644
 +    await waitFor(() => {
 +      expect(mockNavigateWithQuery).toHaveBeenCalledWith('/');
 +    });
-+    expect(storedProvider()).toBeUndefined();
++    expect(storedThirdPartyAuth()).toBeUndefined();
 +  });
 +
 +  describe('oidc provider', () => {
@@ -5270,7 +4818,10 @@ index 468e51fd19..770717129e 100644
 +        sessionStorage.getItem(THIRD_PARTY_AUTH_CODE_VERIFIER_KEY)
 +      ).toBeNull();
 +      await waitFor(() => {
-+        expect(storedProvider()).toBe('oidc');
++        expect(storedThirdPartyAuth()).toEqual({
++          provider: 'oidc',
++          session: thirdPartyAuthSessionMarker('sessionToken'),
++        });
 +      });
 +    });
 +
@@ -5362,10 +4913,10 @@ index 468e51fd19..770717129e 100644
  
    it('redirects to signin on third party auth error', async () => {
 diff --git a/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.tsx b/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.tsx
-index 8e0f5eb464..5a11b50a33 100644
+index 8e0f5eb464..eeba3ddfad 100644
 --- a/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.tsx
 +++ b/packages/fxa-settings/src/pages/PostVerify/ThirdPartyAuthCallback/index.tsx
-@@ -27,7 +27,12 @@ import {
+@@ -27,7 +27,13 @@ import {
  } from '../../../lib/storage-utils';
  import { QueryParams } from '../../..';
  import { queryParamsToMetricsContext } from '../../../lib/metrics';
@@ -5374,12 +4925,13 @@ index 8e0f5eb464..5a11b50a33 100644
 +  isThirdPartyAuthCallbackIntegration,
 +  THIRD_PARTY_AUTH_CODE_VERIFIER_KEY,
 +  THIRD_PARTY_AUTH_NONCE_KEY,
++  thirdPartyAuthSessionMarker,
 +} from '../../../models/integrations/third-party-auth-callback-integration';
 +import { AUTH_PROVIDER } from 'fxa-auth-client/browser';
  import VerificationMethods from '../../../constants/verification-methods';
  import VerificationReasons from '../../../constants/verification-reasons';
  import { currentAccount } from '../../../lib/cache';
-@@ -63,7 +68,11 @@ const ThirdPartyAuthCallback = ({
+@@ -63,7 +69,11 @@ const ThirdPartyAuthCallback = ({
    );
  
    const storeLinkedAccountData = useCallback(
@@ -5392,16 +4944,19 @@ index 8e0f5eb464..5a11b50a33 100644
        const accountData: StoredAccountData = {
          email: linkedAccount.email,
          uid: linkedAccount.uid,
-@@ -72,6 +81,8 @@ const ThirdPartyAuthCallback = ({
+@@ -72,6 +82,11 @@ const ThirdPartyAuthCallback = ({
          verified: !needsVerification,
          sessionVerified: !needsVerification,
          metricsEnabled: true,
-+        // Lets the set-password page name the provider
-+        thirdPartyAuthProvider: provider,
++        // Lets the set-password page name the provider for this session
++        thirdPartyAuth: {
++          provider,
++          session: thirdPartyAuthSessionMarker(linkedAccount.sessionToken),
++        },
        };
        return storeAccountData(accountData);
      },
-@@ -167,13 +178,33 @@ const ThirdPartyAuthCallback = ({
+@@ -167,13 +182,33 @@ const ThirdPartyAuthCallback = ({
        return;
      }
  
@@ -5437,7 +4992,7 @@ index 8e0f5eb464..5a11b50a33 100644
      try {
        const fxaParams = integration.getFxAParams();
  
-@@ -198,13 +229,14 @@ const ThirdPartyAuthCallback = ({
+@@ -198,13 +233,14 @@ const ThirdPartyAuthCallback = ({
              // If we don't do this, we will lose metrics.
              flowId,
              flowBeginTime,
@@ -5454,7 +5009,7 @@ index 8e0f5eb464..5a11b50a33 100644
  
        setCurrentAccount(linkedAccount.uid);
  
-@@ -255,6 +287,8 @@ const ThirdPartyAuthCallback = ({
+@@ -255,6 +291,8 @@ const ThirdPartyAuthCallback = ({
        isVerifyThirdPartyAuth.current = true;
  
        if (integration.getError()) {
