@@ -38,6 +38,8 @@ FXA_BUNDLED = "fxa-mysql,fxa-mysql8,fxa-mariadb,fxa-postgres"
 FXA_PAIRING = FXA_BUNDLED
 SYNC_MARIADB = "mariadb,fxa-mysql,fxa-mysql8,fxa-mariadb,fxa-external"
 SYNC_POSTGRES = "postgres,fxa-postgres"
+# the accounts' cases with the sign-in with your own OpenID Connect provider off (fxa-mariadb has it on)
+FXA_NO_OIDC = "fxa-mysql,fxa-mysql8,fxa-external,fxa-postgres"
 
 MYSQL_SERVERS = f"{SYNC_MARIADB},mysql,external-mariadb,external-mysql"
 BUNDLED = f"{SYNC_MARIADB},mysql,{SYNC_POSTGRES}"
@@ -68,6 +70,17 @@ ALLOWED_DIFFERENCES = {
     "passes it empty), so that the default render stays as it was",
     "*:db-init/ADMIN_ACCESS_EXTERNAL": "as the admin UI's: the chart only when admin.accessExternal is true",
     f"{FXA}:policy/ADMIN_ACCESS_EXTERNAL": "as the admin UI's: the chart only when admin.accessExternal is true",
+    f"{FXA_NO_OIDC}:auth/OIDC_AUTH_ENABLED": "as ADMIN_INSECURE_COOKIE: the chart only when fxa.sso.oidc.enabled is true (compose passes the FXA_SSO_OIDC_* of .env always, empty: off), so that the default render stays the same",
+    f"{FXA_NO_OIDC}:auth/OIDC_AUTH_ISSUER": "as fxa-auth's OIDC_AUTH_ENABLED: the chart only when fxa.sso.oidc.enabled is true",
+    f"{FXA_NO_OIDC}:auth/OIDC_AUTH_NAME": "as fxa-auth's OIDC_AUTH_ENABLED: the chart only when fxa.sso.oidc.enabled is true",
+    f"{FXA_NO_OIDC}:auth/OIDC_AUTH_CLIENT_ID": "as fxa-auth's OIDC_AUTH_ENABLED: the chart only when fxa.sso.oidc.enabled is true",
+    f"{FXA_NO_OIDC}:auth/OIDC_AUTH_CLIENT_SECRET": "as fxa-auth's OIDC_AUTH_ENABLED: the chart only when fxa.sso.oidc.enabled is true",
+    f"{FXA_NO_OIDC}:auth/OIDC_AUTH_REDIRECT_URI": "as fxa-auth's OIDC_AUTH_ENABLED: the chart only when fxa.sso.oidc.enabled is true",
+    f"{FXA_NO_OIDC}:content/OIDC_AUTH_ENABLED": "as fxa-auth's OIDC_AUTH_ENABLED: the chart only when fxa.sso.oidc.enabled is true",
+    f"{FXA_NO_OIDC}:content/OIDC_AUTH_NAME": "as fxa-auth's OIDC_AUTH_ENABLED: the chart only when fxa.sso.oidc.enabled is true",
+    f"{FXA_NO_OIDC}:content/OIDC_AUTH_AUTHORIZATION_ENDPOINT": "as fxa-auth's OIDC_AUTH_ENABLED: the chart only when fxa.sso.oidc.enabled is true",
+    f"{FXA_NO_OIDC}:content/OIDC_AUTH_CLIENT_ID": "as fxa-auth's OIDC_AUTH_ENABLED: the chart only when fxa.sso.oidc.enabled is true",
+    f"{FXA_NO_OIDC}:content/OIDC_AUTH_REDIRECT_URI": "as fxa-auth's OIDC_AUTH_ENABLED: the chart only when fxa.sso.oidc.enabled is true",
     # the old names of .env (docs/upgrading.md#renamed-settings): compose tells its containers which
     # are still set, or set with their new ones; the chart has no .env
     "*:migrate/FFS_BOTH_ENV_NAMES": "compose-only: the old .env names set with their new ones; the chart has no .env",
@@ -428,6 +441,17 @@ FXA_ADMIN_HELM = ["--set", "admin.fxaSignIn=true", "--set", "fxa.adminClientId=0
                   "--set", "admin.oidc.redirectUrl=https://admin.example.test/auth/callback",
                   "--set", "admin.allowed.users=you@example.test"]
 FXA_FILES = SYNC_FILES["mariadb"] + ["compose/fxa.yml", "compose/fxa-mysql.yml"]
+# the sign-in with your own OpenID Connect provider on (its client secret: a secret of .env, from the Secret)
+FXA_OIDC_ENV = {
+    "FXA_SSO_OIDC_ENABLED": "true", "FXA_SSO_OIDC_NAME": "Example SSO",
+    "FXA_SSO_OIDC_ISSUER": "https://sso.example.test/realms/example",
+    "FXA_SSO_OIDC_AUTHORIZATION_ENDPOINT": "https://sso.example.test/realms/example/protocol/openid-connect/auth",
+    "FXA_SSO_OIDC_CLIENT_ID": "firefox-accounts",
+}
+FXA_OIDC_HELM = ["--set", "fxa.sso.oidc.enabled=true", "--set", "fxa.sso.oidc.name=Example SSO",
+                 "--set", "fxa.sso.oidc.issuer=https://sso.example.test/realms/example",
+                 "--set", "fxa.sso.oidc.authorizationEndpoint=https://sso.example.test/realms/example/protocol/openid-connect/auth",
+                 "--set", "fxa.sso.oidc.clientId=firefox-accounts"]
 CASES.update({
     "fxa-mysql": (FXA_FILES, FXA_BUNDLED_ENV, ["--set", "database.backend=mariadb"] + FXA_PAIRING_HELM),
     # a MySQL 8 pin: compose's FXA_MYSQL_ARGS as prepare_environment.sh writes them for it
@@ -435,10 +459,11 @@ CASES.update({
                                "FXA_MYSQL_ARGS": "--mysql-native-password=ON --authentication-policy=mysql_native_password"},
                    ["--set", "database.backend=mariadb", "--set", "fxa.database.image.mysql=docker.io/library/mysql:8"]
                    + FXA_PAIRING_HELM),
-    # (also fxa.extraCaCerts: chart-only)
-    "fxa-mariadb": (SYNC_FILES["mariadb"] + ["compose/fxa.yml", "compose/fxa-mariadb.yml"], {**FXA_BUNDLED_ENV, "FXA_DB": "mariadb"},
+    # (also fxa.extraCaCerts: chart-only; the sign-in with your own OpenID Connect provider on)
+    "fxa-mariadb": (SYNC_FILES["mariadb"] + ["compose/fxa.yml", "compose/fxa-mariadb.yml"],
+                    {**FXA_BUNDLED_ENV, "FXA_DB": "mariadb", **FXA_OIDC_ENV},
                     ["--set", "database.backend=mariadb", "--set", "fxa.database.backend=mariadb",
-                     "--set", "fxa.extraCaCerts.configMap=ffs-test-ca"] + FXA_PAIRING_HELM),
+                     "--set", "fxa.extraCaCerts.configMap=ffs-test-ca"] + FXA_PAIRING_HELM + FXA_OIDC_HELM),
     # your own accounts server, its users fxa and ffs_policy; a pairing server of your own elsewhere
     "fxa-external": (FXA_FILES, {**FXA_ENV, "FXA_DB_CONTAINERS": "0", "FXA_MYSQL_HOST": EXTDB, "FXA_MYSQL_USER": "fxa",
                                  "FXA_MYSQL_POLICY_USER": "ffs_policy", "FXA_DB_BOOTSTRAP_USER": "ffs_bootstrap"},
